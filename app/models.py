@@ -52,6 +52,10 @@ class MarketState:
     spot_history: list[float] = field(default_factory=list)
     spot_observations: list[tuple[datetime, float]] = field(default_factory=list)
     last_tick_epoch_ms: int = 0
+    market_regime: str = "UNKNOWN"
+    market_regime_direction: str = "NEUTRAL"
+    market_regime_confidence: float = 0.0
+    market_regime_entry_allowed: bool = False
 
     def set_spot(self, price: float, timestamp: datetime) -> None:
         if price > 0:
