@@ -4,6 +4,7 @@ from datetime import datetime, time
 from zoneinfo import ZoneInfo
 from .config import CONFIG
 from .models import MarketState, OptionQuote, TradeSignal, SignalAudit
+from .risk import calculate_atr_stop_target
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -510,9 +511,20 @@ class QuantEngine:
                           {"probability": probability, "fair": fair, "mispricing": mispricing})
         passed("probability_threshold")
 
-        entry = q.ask
-        stop = max(entry * 0.75, entry - risk_per_share)
-        target = entry + (entry - stop) * target_multiple
+        if not q.atr_ready or not math.isfinite(q.atr_5m) or q.atr_5m <= 0:
+            return reject("option_premium_atr", "OPTION_ATR_NOT_READY", {
+                "atr": q.atr_5m, "atr_bars_used": q.atr_bars_used,
+                "atr_reason": q.atr_reason,
+            })
+        try:
+            entry = q.ask
+            stop, target = calculate_atr_stop_target(
+                entry, q.atr_5m, CONFIG.option_atr_multiplier, target_multiple
+            )
+        except ValueError as atr_exc:
+            return reject("option_premium_atr", "OPTION_ATR_INVALID", {
+                "atr": q.atr_5m, "atr_reason": str(atr_exc),
+            })
         ev, net_ev = cls.executable_entry_ev(probability, entry, stop, target, q.spread)
         metrics.update({
             "probability": probability,
@@ -520,6 +532,11 @@ class QuantEngine:
             "mispricing": mispricing,
             "entry_price_basis": "ASK",
             "entry_price": entry,
+            "option_atr_5m": q.atr_5m,
+            "option_atr_period": CONFIG.option_atr_period,
+            "option_atr_bars_used": q.atr_bars_used,
+            "stop_model": "OPTION_PREMIUM_ATR",
+            "atr_multiplier": CONFIG.option_atr_multiplier,
             "stop_price": stop,
             "target_price": target,
             "expected_value": ev,
@@ -543,6 +560,7 @@ class QuantEngine:
             "Spread within limit": q.spread_pct <= CONFIG.max_spread_pct,
             "Entry phase": phase in {"EARLY_CONFIRMATION", "BREAKOUT"},
             "Direction aligned": direction == "NEUTRAL" or direction == aligned,
+            "Option premium ATR": q.atr_ready and q.atr_5m > 0,
         }
         # Every item displayed in the entry checklist is a mandatory gate.
         # Keep the existing formulas/thresholds; fail closed if any check is false.
@@ -558,6 +576,7 @@ class QuantEngine:
             "Spread within limit": ("spread_within_limit", "SPREAD_TOO_WIDE"),
             "Entry phase": ("entry_phase", "MARKET_PHASE_WAIT"),
             "Direction aligned": ("direction_aligned", "DIRECTION_MISMATCH"),
+            "Option premium ATR": ("option_premium_atr", "OPTION_ATR_NOT_READY"),
         }
         for label, (gate, reason) in checklist_reasons.items():
             if not checks[label]:
@@ -578,9 +597,13 @@ class QuantEngine:
             stop=stop, target=target, quantity=0, probability=probability,
             fair_value=fair, expected_value=ev, net_expected_value=net_ev,
             reason=f"phase={phase}, direction={direction}, phase_conf={phase_confidence:.2f}, "
-                   f"score={score:.1f}/100, prob={probability:.2%}, fair={fair:.2f}, netEV={net_ev:.2f}",
+                   f"score={score:.1f}/100, prob={probability:.2%}, fair={fair:.2f}, netEV={net_ev:.2f}, "
+                   f"option_ATR14_5m={q.atr_5m:.2f}, stop={stop:.2f}, target={target:.2f}",
             score=score, checks=checks, score_components=components,
             market_phase=phase, direction_bias=direction,
+            stop_model="OPTION_PREMIUM_ATR", atr_value=q.atr_5m,
+            atr_period=CONFIG.option_atr_period, atr_interval="5minute",
+            reward_risk=target_multiple,
         ), "SIGNAL_READY", metrics
 
     @classmethod
