@@ -168,3 +168,52 @@ def test_execution_boundary_requires_valid_option_atr_evidence():
     )
     with pytest.raises(RuntimeError, match="Option premium ATR"):
         ExecutionEngine._validate_mandatory_checks(signal)
+
+
+def test_historical_candle_client_uses_documented_endpoint_and_millisecond_window():
+    import asyncio
+    from app.market import IndstocksClient
+
+    class Response:
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return {"success": True, "data": {"NFO_123": {"candles": []}}}
+
+    class Http:
+        def __init__(self):
+            self.call = None
+        async def get(self, path, **kwargs):
+            self.call = (path, kwargs)
+            return Response()
+        async def aclose(self):
+            return None
+
+    async def scenario():
+        client = IndstocksClient()
+        fake = Http()
+        client.http = fake
+        result = await client.historical_candles("5minute", ["NFO_123"], 1000, 2000)
+        assert result["success"] is True
+        assert fake.call[0] == "/market/historical/5minute"
+        assert fake.call[1]["params"] == {
+            "scrip-codes": "NFO_123", "start_time": 1000, "end_time": 2000,
+        }
+        await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_historical_candle_client_rejects_more_than_five_instruments():
+    import asyncio
+    from app.market import IndstocksClient
+
+    async def scenario():
+        client = IndstocksClient()
+        with pytest.raises(ValueError, match="1-5"):
+            await client.historical_candles(
+                "5minute", [f"NFO_{i}" for i in range(6)], 1000, 2000
+            )
+        await client.close()
+
+    asyncio.run(scenario())
