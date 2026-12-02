@@ -432,8 +432,19 @@ class QuantEngine:
         as_of = cls._normalize_as_of(as_of or state.timestamp)
         target_multiple = CONFIG.reward_risk if target_multiple is None else target_multiple
         metrics = cls.phase_metrics(state)
-        phase, direction, phase_confidence = cls.market_phase(state)
-        metrics.update({"phase": phase, "direction": direction, "phase_confidence": phase_confidence})
+        if state.market_regime != "UNKNOWN":
+            phase = state.market_regime
+            direction = state.market_regime_direction
+            phase_confidence = state.market_regime_confidence
+            regime_entry_allowed = state.market_regime_entry_allowed is True
+        else:
+            phase, direction, phase_confidence = cls.market_phase(state)
+            regime_entry_allowed = phase in {"EARLY_CONFIRMATION", "BREAKOUT"}
+        metrics.update({
+            "phase": phase, "direction": direction,
+            "phase_confidence": phase_confidence,
+            "regime_entry_allowed": regime_entry_allowed,
+        })
         gates: dict[str, bool] = {}
 
         def reject(gate: str, reason: str, extra: dict | None = None):
@@ -463,7 +474,7 @@ class QuantEngine:
         # Hard market-regime gates run before fair value, probability and EV.
         # This makes the audit truthful: no mathematical edge is evaluated while
         # the market is still in accumulation or moving against the option side.
-        if phase not in {"EARLY_CONFIRMATION", "BREAKOUT"}:
+        if not regime_entry_allowed:
             return reject("market_phase", "MARKET_PHASE_WAIT")
         passed("market_phase")
 
@@ -559,7 +570,7 @@ class QuantEngine:
             "Greeks available": abs(q.delta) > 0 or abs(q.gamma) > 0,
             "Positive net EV": net_ev >= 0,
             "Spread within limit": q.spread_pct <= CONFIG.max_spread_pct,
-            "Entry phase": phase in {"EARLY_CONFIRMATION", "BREAKOUT"},
+            "Entry phase": regime_entry_allowed,
             "Direction aligned": direction == "NEUTRAL" or direction == aligned,
             "Option premium ATR": q.atr_ready and q.atr_5m > 0,
         }
@@ -631,7 +642,13 @@ class QuantEngine:
             audit.best_rejected_reason = ""
             audit.best_rejected_symbol = ""
             audit.best_rejected_net_ev = float("-inf")
-            phase, direction, confidence = cls.market_phase(state)
+            if state.market_regime != "UNKNOWN":
+                phase, direction, confidence = (
+                    state.market_regime, state.market_regime_direction,
+                    state.market_regime_confidence,
+                )
+            else:
+                phase, direction, confidence = cls.market_phase(state)
             audit.phase, audit.phase_direction, audit.phase_confidence = phase, direction, confidence
             pm = cls.phase_metrics(state)
             audit.spot_points = int(pm["spot_points"])
@@ -747,7 +764,7 @@ class QuantEngine:
                 audit.rejected.pop("SIGNAL_READY", None)
             if audit.total_options == 0:
                 audit.reject("NO_OPTION_CONTRACTS")
-            elif (audit.phase in {"EARLY_CONFIRMATION", "BREAKOUT"}
+            elif (audit.phase in {"EARLY_CONFIRMATION", "BREAKOUT", "BULLISH_TREND", "BEARISH_TREND", "BULLISH_BREAKOUT", "BEARISH_BREAKDOWN"}
                   and audit.eligible_before_min_ev > 0
                   and not candidates):
                 audit.reject("MIN_NET_EV_NOT_MET")
