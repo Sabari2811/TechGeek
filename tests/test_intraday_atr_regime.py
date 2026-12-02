@@ -7,7 +7,7 @@ from app.option_atr import (
     ATR_PERIOD, BAR_SECONDS, Candle, atr_from_payload, calculate_atr, parse_candles,
 )
 from app.regime import aggregate_15m, classify_market_regime, option_direction_matches
-from app.risk import calculate_atr_stop_target
+from app.risk import calculate_atr_stop_target, calculate_atr_trailing_stop
 
 IST = ZoneInfo("Asia/Kolkata")
 DAY = datetime(2026, 12, 2, 9, 15, tzinfo=IST)
@@ -130,3 +130,12 @@ def test_atr_stop_target_uses_selected_option_premium_and_r_multiple():
 def test_atr_stop_target_rejects_stop_that_exceeds_option_premium():
     with pytest.raises(ValueError, match="ATR stop distance"):
         calculate_atr_stop_target(10.0, 8.0, 1.5, 1.8)
+
+
+def test_atr_trailing_stop_only_moves_up_and_never_widens_risk():
+    assert calculate_atr_trailing_stop(318.0, 340.0, 8.0, 1.5, 351.6) == 328.0
+    assert calculate_atr_trailing_stop(318.0, 320.0, 8.0, 1.5, 351.6) == 318.0
+
+
+def test_atr_trailing_stop_is_capped_below_fixed_target():
+    assert calculate_atr_trailing_stop(318.0, 400.0, 8.0, 1.5, 351.6) == 351.59
