@@ -6,6 +6,7 @@ each snapshot and to make historical sessions reproducible.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import math
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -58,11 +59,16 @@ def replay_file(path: str | Path, min_net_ev: float = 10.0) -> ReplaySummary:
             if recorded_at.tzinfo is None:
                 recorded_at = recorded_at.replace(tzinfo=IST)
             recorded_at = recorded_at.astimezone(IST)
-            candle = Candle(
-                stamp, float(payload["open"]), float(payload["high"]),
+            o, h, low, close = (
+                float(payload["open"]), float(payload["high"]),
                 float(payload["low"]), float(payload["close"]),
-                float(payload.get("volume") or 0.0),
             )
+            volume = float(payload.get("volume") or 0.0)
+            if (not all(math.isfinite(v) for v in (o, h, low, close, volume))
+                    or min(o, h, low, close) <= 0 or volume < 0
+                    or h < max(o, low, close) or low > min(o, h, close)):
+                continue
+            candle = Candle(stamp, o, h, low, close, volume)
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
         if kind == "nifty_regime_candle":
