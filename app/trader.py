@@ -246,6 +246,10 @@ async def run():
                 expiry = None
                 regime_result = None
                 last_regime_fetch = 0.0
+                state.market_regime = "UNKNOWN"
+                state.market_regime_direction = "NEUTRAL"
+                state.market_regime_confidence = 0.0
+                state.market_regime_entry_allowed = False
                 last_option_atr_fetch = 0.0
                 option_atr_cache.clear()
                 last_position_atr_fetch = 0.0
@@ -364,6 +368,10 @@ async def run():
                         "confidence": 0.0, "entry_allowed": False,
                         "reason": f"historical NIFTY candles unavailable: {type(regime_exc).__name__}",
                     }
+                state.market_regime = regime_result.get("regime", "DATA_UNAVAILABLE")
+                state.market_regime_direction = regime_result.get("direction", "NEUTRAL")
+                state.market_regime_confidence = float(regime_result.get("confidence", 0.0) or 0.0)
+                state.market_regime_entry_allowed = regime_result.get("entry_allowed") is True
                 last_regime_fetch = time.monotonic()
                 record_audit_event("market_regime", {
                     "timestamp_ist": now_ist.isoformat(),
@@ -640,6 +648,10 @@ async def run():
                         "confidence": 0.0, "entry_allowed": False,
                         "reason": f"historical NIFTY candles unavailable: {type(regime_exc).__name__}",
                     }
+                state.market_regime = regime_result.get("regime", "DATA_UNAVAILABLE")
+                state.market_regime_direction = regime_result.get("direction", "NEUTRAL")
+                state.market_regime_confidence = float(regime_result.get("confidence", 0.0) or 0.0)
+                state.market_regime_entry_allowed = regime_result.get("entry_allowed") is True
                 last_regime_fetch = time.monotonic()
                 record_audit_event("market_regime", {
                     "timestamp_ist": now_ist.isoformat(),
