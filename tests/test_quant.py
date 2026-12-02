@@ -83,7 +83,8 @@ def _option(strike=100.0, option_type="CE", ltp=10.0, bid=9.9, ask=10.1, iv=20.0
     return OptionQuote(
         strike, option_type, "1", f"NIFTY{strike:g}{option_type}",
         ltp, bid, ask, 1000, 10000, 9000, iv,
-        lot_size=75,
+        lot_size=75, atr_5m=1.25, atr_ready=True,
+        atr_reason="ready", atr_bars_used=14,
     )
 
 
