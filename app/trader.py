@@ -493,6 +493,8 @@ async def run():
                             "security_id": p.signal.security_id,
                             "symbol": p.signal.symbol,
                             "option_type": p.signal.option_type,
+                            "opened_at": p.opened_at.isoformat(),
+                            "quantity": p.quantity,
                             "regime": regime_result,
                             "exit_price_basis": exit_price_basis,
                             "exit_price": exit_price,
