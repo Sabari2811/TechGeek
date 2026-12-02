@@ -155,7 +155,31 @@ class ExecutionEngine:
             f"(order_id={order_id}, observed_traded_qty={traded_qty})"
         )
 
+    @staticmethod
+    def _validate_mandatory_checks(signal: TradeSignal) -> None:
+        required = (
+            "Mathematical valuation",
+            "Probability evidence",
+            "IV / RV data",
+            "OI activity",
+            "Volume activity",
+            "Greeks available",
+            "Positive net EV",
+            "Spread within limit",
+            "Entry phase",
+            "Direction aligned",
+        )
+        checks = signal.checks or {}
+        failed = [name for name in required if checks.get(name) is not True]
+        if failed:
+            raise RuntimeError(
+                "Entry blocked: mandatory checklist failed or missing: "
+                + ", ".join(failed)
+            )
+
     async def enter(self, signal: TradeSignal, quantity: int) -> Position:
+        # Defense in depth: no caller may bypass the mathematical/strategy checklist.
+        self._validate_mandatory_checks(signal)
         kill_enabled, kill_reason = kill_switch_status()
         if kill_enabled:
             raise RuntimeError(f"Entry blocked by persistent kill switch: {kill_reason}")
