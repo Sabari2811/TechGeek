@@ -43,8 +43,8 @@ def replay_file(path: str | Path, min_net_ev: float = 10.0) -> ReplaySummary:
         if raw_path.parent.name == "raw" else raw_path.with_name(raw_path.stem + ".audit.jsonl")
     )
     audit_events = load_audit_events(audit_path)
-    option_candles: dict[str, list[Candle]] = {}
-    nifty_candles: list[Candle] = []
+    option_candles: dict[str, list[tuple[Candle, datetime]]] = {}
+    nifty_candles: list[tuple[Candle, datetime]] = []
     for event in audit_events:
         payload = event.get("payload", {})
         kind = event.get("event_type")
@@ -52,8 +52,12 @@ def replay_file(path: str | Path, min_net_ev: float = 10.0) -> ReplaySummary:
             continue
         try:
             stamp = datetime.fromisoformat(str(payload["timestamp"]))
+            recorded_at = datetime.fromisoformat(str(event.get("timestamp", "")))
             if stamp.tzinfo is None:
                 stamp = stamp.replace(tzinfo=IST)
+            if recorded_at.tzinfo is None:
+                recorded_at = recorded_at.replace(tzinfo=IST)
+            recorded_at = recorded_at.astimezone(IST)
             candle = Candle(
                 stamp, float(payload["open"]), float(payload["high"]),
                 float(payload["low"]), float(payload["close"]),
@@ -62,11 +66,11 @@ def replay_file(path: str | Path, min_net_ev: float = 10.0) -> ReplaySummary:
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
         if kind == "nifty_regime_candle":
-            nifty_candles.append(candle)
+            nifty_candles.append((candle, recorded_at))
         else:
             sid = str(payload.get("security_id") or "")
             if sid:
-                option_candles.setdefault(sid, []).append(candle)
+                option_candles.setdefault(sid, []).append((candle, recorded_at))
 
     for row in records:
         summary.snapshots += 1
@@ -87,9 +91,10 @@ def replay_file(path: str | Path, min_net_ev: float = 10.0) -> ReplaySummary:
         # Replay uses only candles that had fully closed by the snapshot time.
         for quote in state.options.values():
             eligible = [
-                candle for candle in option_candles.get(quote.security_id, [])
+                candle for candle, recorded_at in option_candles.get(quote.security_id, [])
                 if candle.timestamp.date() == as_of_ist.date()
                 and candle.timestamp + timedelta(seconds=BAR_SECONDS) <= as_of_ist
+                and recorded_at <= as_of_ist
             ]
             atr = calculate_atr(eligible, period=14)
             quote.atr_5m = atr.atr
@@ -99,9 +104,10 @@ def replay_file(path: str | Path, min_net_ev: float = 10.0) -> ReplaySummary:
             quote.atr_last_candle_close = atr.last_candle_close
 
         available_nifty = [
-            candle for candle in nifty_candles
+            candle for candle, recorded_at in nifty_candles
             if candle.timestamp.date() == as_of_ist.date()
             and candle.timestamp + timedelta(seconds=BAR_SECONDS) <= as_of_ist
+            and recorded_at <= as_of_ist
         ]
         regime = classify_market_regime(available_nifty)
         audit = SignalAudit()
