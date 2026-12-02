@@ -5,7 +5,7 @@ from app import execution as execution_module
 from app.models import TradeSignal
 
 
-def test_paper_entry_and_exit_emit_explicit_simulated_order_audit(monkeypatch):
+def test_paper_entry_and_exit_emit_explicit_simulated_order_audit(monkeypatch, isolated_execution_paper_journal):
     events = []
     monkeypatch.setattr(execution_module, "CONFIG", SimpleNamespace(
         mode="PAPER", live_enabled=lambda: False
