@@ -36,6 +36,15 @@ class FakeClient:
         raise AssertionError("Terminal test orders should not need cancellation")
 
 
+def valid_checks():
+    return {
+        "Mathematical valuation": True, "Probability evidence": True,
+        "IV / RV data": True, "OI activity": True, "Volume activity": True,
+        "Greeks available": True, "Positive net EV": True,
+        "Spread within limit": True, "Entry phase": True, "Direction aligned": True,
+    }
+
+
 def make_signal(quantity=5):
     return TradeSignal(
         action="BUY",
@@ -52,6 +61,7 @@ def make_signal(quantity=5):
         expected_value=12.0,
         net_expected_value=10.0,
         reason="test",
+        checks=valid_checks(),
     )
 
 
