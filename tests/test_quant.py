@@ -227,6 +227,14 @@ def test_black_scholes_uses_supplied_historical_as_of_time():
     )
     assert morning_price > afternoon_price
 
+    morning_greeks = QuantEngine.black_scholes_greeks(
+        23300, 23300, 0.20, "CE", "2026-09-22", as_of=morning
+    )
+    afternoon_greeks = QuantEngine.black_scholes_greeks(
+        23300, 23300, 0.20, "CE", "2026-09-22", as_of=afternoon
+    )
+    assert morning_greeks["gamma"] < afternoon_greeks["gamma"]
+
 
 def test_diagnostic_probability_horizon_uses_historical_as_of(monkeypatch):
     from zoneinfo import ZoneInfo
