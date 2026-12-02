@@ -15,11 +15,10 @@ class RiskState:
 
 
 def calculate_stop_target(entry_price: float, spot_price: float, reward_risk: float = 1.8) -> tuple[float, float]:
-    """Calculate option stop/target from the executable entry price.
+    """Legacy spot-distance helper retained for old tests and callers only.
 
-    The stop-distance policy retains the existing formula, but uses entry
-    rather than last-traded price so risk sizing and the target use the same
-    price basis as the proposed trade.
+    The intraday strategy must use calculate_atr_stop_target() with the
+    selected option contract's own completed premium candles.
     """
     values = (entry_price, spot_price, reward_risk)
     if not all(
