@@ -242,7 +242,7 @@ def test_diagnostic_probability_horizon_uses_historical_as_of(monkeypatch):
     )
     state = MarketState(spot=100.0, expiry="2026-09-22")
     state.spot_history = [100.0 + (0.05 * i / 30) for i in range(31)]
-    q = _option(strike=95.0, ltp=1.0, bid=0.9, ask=1.1)
+    q = _option(strike=95.0, ltp=1.0, bid=0.99, ask=1.01)
 
     morning = datetime(2026, 9, 22, 10, 0, tzinfo=ist)
     afternoon = datetime(2026, 9, 22, 14, 0, tzinfo=ist)
