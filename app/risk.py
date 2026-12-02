@@ -32,6 +32,23 @@ def calculate_stop_target(entry_price: float, spot_price: float, reward_risk: fl
     return stop, target
 
 
+def calculate_atr_stop_target(entry_price: float, option_atr: float,
+                               atr_multiplier: float = 1.5,
+                               reward_risk: float = 1.8) -> tuple[float, float]:
+    """Set a long-option stop and fixed target from that contract premium ATR."""
+    values = (entry_price, option_atr, atr_multiplier, reward_risk)
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values):
+        raise ValueError("entry, option ATR, ATR multiplier and reward/risk must be positive")
+    distance = option_atr * atr_multiplier
+    stop = entry_price - distance
+    if not math.isfinite(stop) or stop <= 0 or stop >= entry_price:
+        raise ValueError("ATR stop distance is invalid for the selected option premium")
+    target = entry_price + distance * reward_risk
+    if not math.isfinite(target) or target <= entry_price:
+        raise ValueError("ATR target is invalid")
+    return round(stop, 2), round(target, 2)
+
+
 def cap_quantity_to_lots(raw_quantity: int, lot_size: int, max_lots: int) -> int:
     """Round risk-sized quantity down to a valid lot, capped at max_lots."""
     if any(not isinstance(value, int) or isinstance(value, bool) for value in (raw_quantity, lot_size, max_lots)):
