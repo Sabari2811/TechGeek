@@ -427,9 +427,10 @@ class QuantEngine:
 
     @classmethod
     def evaluate_diagnostic(cls, state: MarketState, q: OptionQuote, risk_per_share: float,
-                            target_multiple: float = 1.8, learner=None,
+                            target_multiple: float | None = None, learner=None,
                             as_of: datetime | None = None) -> tuple[TradeSignal | None, str, dict]:
         as_of = cls._normalize_as_of(as_of or state.timestamp)
+        target_multiple = CONFIG.reward_risk if target_multiple is None else target_multiple
         metrics = cls.phase_metrics(state)
         phase, direction, phase_confidence = cls.market_phase(state)
         metrics.update({"phase": phase, "direction": direction, "phase_confidence": phase_confidence})
@@ -608,7 +609,7 @@ class QuantEngine:
 
     @classmethod
     def evaluate(cls, state: MarketState, q: OptionQuote, risk_per_share: float,
-                 target_multiple: float = 1.8, learner=None,
+                 target_multiple: float | None = None, learner=None,
                  as_of: datetime | None = None) -> TradeSignal | None:
         signal, _, _ = cls.evaluate_diagnostic(
             state, q, risk_per_share, target_multiple, learner, as_of=as_of
@@ -655,7 +656,7 @@ class QuantEngine:
                 else:
                     audit.puts += 1
             signal, reason, metrics = cls.evaluate_diagnostic(
-                state, q, risk_per_share, learner=learner, as_of=as_of
+                state, q, risk_per_share, target_multiple=CONFIG.reward_risk, learner=learner, as_of=as_of
             )
             if audit is not None:
                 quote_ts = q.observed_at
