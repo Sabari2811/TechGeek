@@ -154,6 +154,11 @@ def _position_to_dict(position) -> dict:
             "score_components": signal.score_components,
             "market_phase": signal.market_phase,
             "direction_bias": signal.direction_bias,
+            "stop_model": signal.stop_model,
+            "atr_value": signal.atr_value,
+            "atr_period": signal.atr_period,
+            "atr_interval": signal.atr_interval,
+            "reward_risk": signal.reward_risk,
         },
         "entry_price": position.entry_price,
         "quantity": position.quantity,
@@ -204,6 +209,11 @@ def _dict_to_position(payload: object, today: date):
             score_components=dict(raw.get("score_components", {})),
             market_phase=str(raw.get("market_phase", "UNKNOWN")),
             direction_bias=str(raw.get("direction_bias", "NEUTRAL")),
+            stop_model=str(raw.get("stop_model", "LEGACY")),
+            atr_value=float(raw.get("atr_value", 0.0)),
+            atr_period=int(raw.get("atr_period", 0)),
+            atr_interval=str(raw.get("atr_interval", "")),
+            reward_risk=float(raw.get("reward_risk", 1.8)),
         )
         position = Position(
             signal=signal,
