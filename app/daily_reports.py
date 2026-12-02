@@ -55,6 +55,12 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
     trades = [_trade_dict(t) for t in load_today_trades(day)]
     fills = reconcile_recorded_fills(audit_path) if audit_path.exists() else []
     realized = round(sum(float(t["gross_or_recorded_pnl"]) for t in trades), 2)
+    estimated_trades = [t for t in trades if t.get("estimated_charges") is not None and t.get("net_pnl_estimate") is not None]
+    total_estimated_charges = round(sum(float(t["estimated_charges"]) for t in estimated_trades), 2)
+    net_pnl_estimate = (
+        round(sum(float(t["net_pnl_estimate"]) for t in estimated_trades), 2)
+        if len(estimated_trades) == len(trades) and trades else None
+    )
 
     accepted = [
         e for e in events
@@ -89,7 +95,9 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
         warnings.append("At least one recorded entry is not fully reconciled with recorded exit fills.")
     if quote_mismatches:
         warnings.append(f"{quote_mismatches} chain/depth quote consistency check(s) failed.")
-    warnings.append("Session-ledger P&L is recorded application P&L; fees, taxes and broker statements are not independently verified.")
+    if len(estimated_trades) != len(trades):
+        warnings.append("Some ledger trades have no charge estimate (for example, legacy records); daily net P&L is withheld rather than mixing incomplete coverage.")
+    warnings.append("INDmoney charges and net P&L are estimates from the published NSE options tariff; reconcile every trade against the broker contract note.")
 
     report = {
         "report_type": "quantnifty_daily_trade_intelligence",
@@ -114,6 +122,11 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
             "microstructure_checks": len(micro),
             "option_chain_snapshots": len(chain_records),
             "recorded_session_ledger_pnl": realized,
+            "gross_pnl": realized,
+            "charge_estimate_coverage_trades": len(estimated_trades),
+            "total_estimated_charges": total_estimated_charges if estimated_trades else None,
+            "net_pnl_estimate": net_pnl_estimate,
+            "net_pnl_estimate_status": "ESTIMATE" if net_pnl_estimate is not None else "INCOMPLETE_OR_NO_CLOSED_TRADES",
             "audit_event_counts": dict(event_counts),
         },
         "trades": trades,
