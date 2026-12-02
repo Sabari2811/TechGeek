@@ -39,6 +39,10 @@ def classify_market_regime(candles: list[Candle]) -> dict:
         return {"regime":"INSUFFICIENT_DATA","direction":"NEUTRAL","confidence":0.0,
                 "entry_allowed":False,"reason":f"need 3 completed 15-minute candles; have {len(bars15)}"}
     recent15 = bars15[-3:]
+    if any((b.timestamp-a.timestamp).total_seconds() != 900
+           for a,b in zip(recent15,recent15[1:])):
+        return {"regime":"TRANSITION","direction":"NEUTRAL","confidence":0.0,
+                "entry_allowed":False,"reason":"gap in latest completed 15-minute NIFTY bars"}
     closes = [b.close for b in recent5]
     move5 = closes[-1] / closes[0] - 1.0
     path = sum(abs(b-a) for a,b in zip(closes,closes[1:]))
