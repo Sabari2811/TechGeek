@@ -4,6 +4,8 @@ from datetime import datetime
 from .config import CONFIG
 from .models import MarketState, TradeSignal
 
+OPTION_TICK_SIZE = 0.05
+
 @dataclass
 class RiskState:
     trades_today: int = 0
@@ -46,7 +48,11 @@ def calculate_atr_stop_target(entry_price: float, option_atr: float,
     target = entry_price + distance * reward_risk
     if not math.isfinite(target) or target <= entry_price:
         raise ValueError("ATR target is invalid")
-    return round(stop, 2), round(target, 2)
+    stop = round(round(stop / OPTION_TICK_SIZE) * OPTION_TICK_SIZE, 2)
+    target = round(round(target / OPTION_TICK_SIZE) * OPTION_TICK_SIZE, 2)
+    if not (0 < stop < entry_price < target):
+        raise ValueError("ATR levels are invalid after option tick-size rounding")
+    return stop, target
 
 
 def calculate_atr_trailing_stop(current_stop: float, high_water_mark: float,
@@ -62,8 +68,9 @@ def calculate_atr_trailing_stop(current_stop: float, high_water_mark: float,
     if target_price is not None:
         if not isinstance(target_price, (int, float)) or not math.isfinite(target_price) or target_price <= current_stop:
             raise ValueError("target must be finite and above the current stop")
-        candidate = min(candidate, target_price - 0.01)
-    return round(max(current_stop, candidate), 2)
+        candidate = min(candidate, target_price - OPTION_TICK_SIZE)
+    rounded = math.ceil(max(current_stop, candidate) / OPTION_TICK_SIZE - 1e-12) * OPTION_TICK_SIZE
+    return round(rounded, 2)
 
 
 def cap_quantity_to_lots(raw_quantity: int, lot_size: int, max_lots: int) -> int:
