@@ -382,3 +382,14 @@ No live order routing was enabled or used during these changes.
 - The old ten unresolved journal records are legacy evidence only and are not automatically validated, reconciled, deleted or imported into the campaign. Existing local files remain untouched.
 - Safety invariant: live order routing remains disabled for this campaign; strategy gates, five-level microstructure confirmation, one-lot cap and risk controls are unchanged.
 - Before Monday: set local `.env` values from the campaign section in `.env.example`, run full tests, confirm no legacy open-position file exists, verify the private research repository setting, and perform a read-only startup check. Do not manually edit old journal rows.
+
+
+## 2026-12-02 — Mandatory checklist fail-closed correction (PR validation pending)
+
+- Root cause confirmed from the 2026-12-02 11:00:41 PAPER position: the stored 25350 CE signal had fair value ₹363.49, LTP ₹376.50, and `Mathematical valuation: false`, yet it was accepted and persisted.
+- Branch `fix/mandatory-math-valuation-gate` changes `QuantEngine.evaluate_diagnostic()` so every displayed strategy checklist item is mandatory. Existing formulas and thresholds are unchanged; failed checks return a blocking reason and structured check evidence.
+- `ExecutionEngine.enter()` now independently fails closed if any required checklist item is false or missing, protecting against callers bypassing the mathematical engine.
+- Added regressions for fair-value-below-market rejection, false valuation at execution, and missing checklist fields.
+- Validation and CI pending on PR head. Do not restart the local app or clear the kill switch until CI and local validation are complete.
+- The existing PAPER position (NIFTY Dec 2026 25350 CE, 65 units, entry ₹376.50) was still persisted with zero exit-filled quantity at the last inspection. Keep the first terminal running to manage this position; do not edit/delete its state file. Kill switch remains ON and blocks new entries.
+- PAPER-only invariant remains: real-money routing stays disabled/read-only. No legacy records were altered.
