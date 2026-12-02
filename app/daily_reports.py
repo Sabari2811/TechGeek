@@ -74,6 +74,7 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
     candidate_evaluations = [e for e in events if e.get("event_type") == "candidate_evaluations"]
     quote_consistency = [e for e in events if e.get("event_type") == "quote_source_consistency"]
     market_regimes = [e for e in events if e.get("event_type") == "market_regime"]
+    regime_reversal_exits = [e for e in events if e.get("event_type") == "position_regime_reversal"]
     option_atr_stops = [e for e in events if e.get("event_type") == "option_atr_stop"]
     option_atr_universe = [e for e in events if e.get("event_type") == "option_atr_universe"]
     option_premium_candles = [e for e in events if e.get("event_type") == "option_premium_candle"]
@@ -136,6 +137,7 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
             "microstructure_absorption_score_mean": (sum(absorption_values) / len(absorption_values)) if absorption_values else None,
             "microstructure_liquidity_score_mean": (sum(liquidity_values) / len(liquidity_values)) if liquidity_values else None,
             "market_regime_observations": len(market_regimes),
+            "regime_reversal_exits": len(regime_reversal_exits),
             "option_atr_stop_calculations": len(option_atr_stops),
             "option_atr_universe_snapshots": len(option_atr_universe),
             "option_premium_candle_records": len(option_premium_candles),
@@ -161,6 +163,7 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
             "interpretation": "sweep_score is a quote-depletion/repricing proxy, not observed hidden stop orders",
         },
         "market_regime_evidence": [_redact(e) for e in market_regimes],
+        "regime_reversal_exits": [_redact(e) for e in regime_reversal_exits],
         "option_atr_stops": [_redact(e) for e in option_atr_stops],
         "option_atr_universe": [_redact(e) for e in option_atr_universe],
         "option_premium_candle_evidence": [_redact(e) for e in option_premium_candles],
