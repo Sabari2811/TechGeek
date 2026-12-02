@@ -633,7 +633,7 @@ class QuantEngine:
                     as_of: datetime | None = None) -> TradeSignal | None:
         as_of = cls._normalize_as_of(as_of or state.timestamp)
         candidates = []
-        risk_per_share = max(5.0, state.spot * 0.001)
+        risk_per_share = 0.0  # retained only for evaluate_diagnostic API compatibility; ATR owns risk distance
         if audit is not None:
             audit.total_options = 0
             audit.calls = audit.puts = 0
