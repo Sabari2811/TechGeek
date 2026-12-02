@@ -138,7 +138,7 @@ def replay_file(path: str | Path, min_net_ev: float = 10.0) -> ReplaySummary:
             signal = None
         if signal:
             summary.signal_snapshots += 1
-        if audit.phase not in {"EARLY_CONFIRMATION", "BREAKOUT"}:
+        if audit.phase not in {"EARLY_CONFIRMATION", "BREAKOUT", "BULLISH_TREND", "BEARISH_TREND", "BULLISH_BREAKOUT", "BEARISH_BREAKDOWN"}:
             summary.blocked_by_phase += 1
         if signal is None and audit.final_candidates == 0:
             # EV blocking is only counted when the mathematical engine actually
