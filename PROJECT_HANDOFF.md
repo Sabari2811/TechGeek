@@ -393,3 +393,16 @@ No live order routing was enabled or used during these changes.
 - Validation and CI pending on PR head. Do not restart the local app or clear the kill switch until CI and local validation are complete.
 - The existing PAPER position (NIFTY Dec 2026 25350 CE, 65 units, entry ₹376.50) was still persisted with zero exit-filled quantity at the last inspection. Keep the first terminal running to manage this position; do not edit/delete its state file. Kill switch remains ON and blocks new entries.
 - PAPER-only invariant remains: real-money routing stays disabled/read-only. No legacy records were altered.
+
+## 2026-12-02 — Kill-switch audit and missing-bid telemetry (PR #43)
+
+- PR #43 updates candidate audit classification so a persistent entry kill switch is treated as monitor-only. The candidate records its blocking reason and does not call `ExecutionEngine.enter`; existing open-position exit monitoring remains active.
+- The same PR deduplicates `exit_price_estimated` audit events: one event marks the start of each contiguous missing-positive-bid episode for a position, and `exit_price_estimate_ended` records the return of a positive bid. Per-poll `position_quote` telemetry and exit monitoring cadence are preserved.
+- Estimated LTP exits remain explicitly labelled as estimates; this change does not turn an LTP estimate into an executable bid or alter stop/target triggers.
+- Regression tests cover startup and persistent kill-switch audit policy, missing-bid episode start/repeat/recovery, new positions, and non-finite bid values.
+- GitHub Actions run 46843734920 passed the full test suite on Python 3.11, 3.12 and 3.14 for PR head `273ffec8d5c26af1e2ca2002c926163791cbba7a`.
+- User's Windows-local validation: `python -m compileall -q app tests` passed; `python -m pytest -q` passed with **200 passed in 8.06s** on the same head.
+- Local working tree has two untracked items, `QuantNifty/` and `quantnifty_diagnostics.zip`; they were not staged, modified or deleted.
+- PR #43 is ready for review but has not been merged. No app runtime was started and no campaign, position, journal or kill-switch state was modified.
+- Safety invariant: daily trade limit remains 3, persistent kill switch remains ON, and real-money routing remains disabled/read-only.
+- Next engineering priority: add transparent brokerage/transaction-charge estimates and net-P&L reporting, preserving the existing gross-P&L and estimated-fill disclosures. Validate fee assumptions against documented broker schedules before treating estimates as final.
