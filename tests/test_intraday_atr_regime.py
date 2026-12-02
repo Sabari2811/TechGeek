@@ -65,7 +65,7 @@ def test_parse_candles_excludes_incomplete_and_malformed_bars():
         "o": 100, "h": 90, "l": 99, "c": 100, "v": 1000,
     })
     payload = {"success": True, "data": {"NFO_123": {"candles": rows}}}
-    as_of = DAY + timedelta(seconds=15 * BAR_SECONDS + 60)
+    as_of = DAY + timedelta(seconds=14 * BAR_SECONDS + 60)
 
     candles = parse_candles(payload, "123", as_of, segment="NFO")
 
