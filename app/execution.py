@@ -288,6 +288,11 @@ class ExecutionEngine:
             "position_opened_at": self.position.opened_at.isoformat(),
             "stop_price": signal.stop,
             "target_price": signal.target,
+            "stop_model": signal.stop_model,
+            "option_atr": signal.atr_value,
+            "atr_period": signal.atr_period,
+            "atr_interval": signal.atr_interval,
+            "reward_risk": signal.reward_risk,
             "mode": CONFIG.mode,
         })
         return self.position
