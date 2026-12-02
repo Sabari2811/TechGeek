@@ -147,3 +147,108 @@ def test_phase_metrics_exposes_live_diagnostic_fields():
     assert "sign_changes" in metrics
     assert metrics["early_threshold_pct"] > 0
     assert metrics["breakout_threshold_pct"] > metrics["early_threshold_pct"]
+
+
+
+def test_realized_vol_uses_irregular_observation_timestamps():
+    from datetime import timedelta
+    import math
+    import pytest
+
+    start = datetime(2026, 9, 18, 9, 15)
+    intervals = [1 + (i % 5) for i in range(24)]
+    observations = [(start, 100.0)]
+    elapsed = 0
+    for i, seconds in enumerate(intervals, start=1):
+        elapsed += seconds
+        price = 100.0 * math.exp(0.0002 * i + (0.0001 if i % 2 else -0.0001))
+        observations.append((start + timedelta(seconds=elapsed), price))
+
+    squared_returns = [
+        math.log(current[1] / previous[1]) ** 2
+        for previous, current in zip(observations, observations[1:])
+    ]
+    expected = math.sqrt(
+        sum(squared_returns) / elapsed * (252 * 375 * 60)
+    )
+    actual = QuantEngine.realized_vol(
+        [price for _, price in observations], observations=observations
+    )
+    assert actual == pytest.approx(expected)
+
+
+def test_realized_vol_timestamped_history_rejects_duplicate_or_out_of_order_times():
+    from datetime import timedelta
+    import math
+    import pytest
+
+    start = datetime(2026, 9, 18, 9, 15)
+    observations = [
+        (start + timedelta(seconds=i * 2), 100.0 + i * 0.1)
+        for i in range(21)
+    ]
+    observations.insert(10, observations[9])
+    observations.insert(15, (start + timedelta(seconds=1), 100.5))
+    expected_observations = [
+        item for index, item in enumerate(observations)
+        if index not in {10, 16}
+    ]
+    # The production function skips non-increasing timestamps, retaining the
+    # first valid observation at each timestamp.
+    expected = math.sqrt(
+        sum(
+            math.log(b[1] / a[1]) ** 2
+            for a, b in zip(expected_observations, expected_observations[1:])
+        )
+        / (expected_observations[-1][0] - expected_observations[0][0]).total_seconds()
+        * (252 * 375 * 60)
+    )
+    actual = QuantEngine.realized_vol(
+        [price for _, price in observations], observations=observations
+    )
+    assert actual == pytest.approx(expected)
+
+
+def test_black_scholes_uses_supplied_historical_as_of_time():
+    from zoneinfo import ZoneInfo
+    ist = ZoneInfo("Asia/Kolkata")
+    morning = datetime(2026, 9, 22, 10, 0, tzinfo=ist)
+    afternoon = datetime(2026, 9, 22, 14, 0, tzinfo=ist)
+
+    morning_t = QuantEngine.time_to_expiry("2026-09-22", morning)
+    afternoon_t = QuantEngine.time_to_expiry("2026-09-22", afternoon)
+    assert morning_t > afternoon_t
+
+    morning_price = QuantEngine.black_scholes_price(
+        23300, 23300, 0.20, "CE", "2026-09-22", as_of=morning
+    )
+    afternoon_price = QuantEngine.black_scholes_price(
+        23300, 23300, 0.20, "CE", "2026-09-22", as_of=afternoon
+    )
+    assert morning_price > afternoon_price
+
+
+def test_diagnostic_probability_horizon_uses_historical_as_of(monkeypatch):
+    from zoneinfo import ZoneInfo
+    ist = ZoneInfo("Asia/Kolkata")
+    captured = []
+
+    def capture_probability(spot, level, vol, minutes):
+        captured.append(minutes)
+        return 0.99
+
+    monkeypatch.setattr(
+        QuantEngine, "probability_above", staticmethod(capture_probability)
+    )
+    state = MarketState(spot=100.0, expiry="2026-09-22")
+    state.spot_history = [100.0 + (0.05 * i / 30) for i in range(31)]
+    q = _option(strike=95.0, ltp=1.0, bid=0.9, ask=1.1)
+
+    morning = datetime(2026, 9, 22, 10, 0, tzinfo=ist)
+    afternoon = datetime(2026, 9, 22, 14, 0, tzinfo=ist)
+    QuantEngine.evaluate_diagnostic(state, q, 5.0, as_of=morning)
+    QuantEngine.evaluate_diagnostic(state, q, 5.0, as_of=afternoon)
+
+    assert len(captured) == 2
+    assert captured[0] == 315.0
+    assert captured[1] == 75.0
