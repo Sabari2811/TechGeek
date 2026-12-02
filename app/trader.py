@@ -584,7 +584,6 @@ async def run():
             signal.checks = checks
 
             if not confirmed:
-                record_audit_event("candidate_blocked", {"symbol": signal.symbol, "security_id": q.security_id, "stage": "microstructure", "reason": micro_reason, "provider_payload": depth_data, "normalized_depth": raw_depth, "depth_diagnostic": depth_diag, "checks": checks})
                 reason_text = f"Candidate rejected — {micro_reason} (security_id={q.security_id})"
                 if micro_reason == "microstructure unavailable" and depth_diag:
                     reason_text += f" | {depth_diag}"
