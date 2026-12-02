@@ -434,10 +434,7 @@ async def run():
                     # The original stop can only rise, never widen; target remains
                     # the fixed 1.8R level calculated at entry.
                     if p.signal.stop_model == "OPTION_PREMIUM_ATR":
-                        prior_high_water = p.high_water_mark
                         p.high_water_mark = max(p.high_water_mark, live_ltp)
-                        if p.high_water_mark > prior_high_water:
-                            save_open_position(p, today)
                         if position_atr_result and position_atr_result.ready:
                             p.current_atr = position_atr_result.atr
                             trail_candidate = (
