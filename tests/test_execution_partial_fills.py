@@ -113,10 +113,13 @@ def test_partial_exit_keeps_remaining_position_and_accumulates_fills(live_mode):
         assert closed.exit_filled_quantity == 5
         assert closed.exit_price == pytest.approx(187.0)
         assert closed.realized_pnl == pytest.approx(-65.0)
+        assert closed.exit_order_count == 2
         assert len(engine.closed_trades) == 1
         assert engine.closed_trades[0].quantity == 5
         assert engine.closed_trades[0].exit_price == pytest.approx(187.0)
         assert engine.closed_trades[0].pnl == pytest.approx(-65.0)
+        assert engine.closed_trades[0].charges_estimate["assumptions"]["sell_orders"] == 2
+        assert engine.closed_trades[0].net_pnl_estimate < engine.closed_trades[0].pnl
 
         audit_files = list((tmp_path / "audit").glob("*.jsonl"))
         assert len(audit_files) == 1
