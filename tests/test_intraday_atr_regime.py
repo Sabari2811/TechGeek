@@ -220,6 +220,6 @@ def test_historical_candle_client_rejects_more_than_five_instruments():
 
 
 def test_atr_trailing_stop_rounds_up_to_option_tick_without_widening():
-    result = calculate_atr_trailing_stop(318.03, 340.0, 8.0, 1.5, 351.6)
+    result = calculate_atr_trailing_stop(318.03, 340.02, 8.0, 1.5, 351.6)
     assert result == 328.05
     assert result >= 318.03
