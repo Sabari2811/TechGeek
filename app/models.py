@@ -169,10 +169,16 @@ class Position:
     exit_filled_quantity: int = 0
     exit_proceeds: float = 0.0
     exit_order_count: int = 0
+    high_water_mark: float = 0.0
+    current_atr: float = 0.0
 
     def __post_init__(self) -> None:
         if self.initial_quantity <= 0:
             self.initial_quantity = self.quantity
+        if self.high_water_mark <= 0:
+            self.high_water_mark = max(self.entry_price, self.current_price)
+        if self.current_atr <= 0 and self.signal.atr_value > 0:
+            self.current_atr = self.signal.atr_value
 
     @property
     def unrealized_pnl(self) -> float:
