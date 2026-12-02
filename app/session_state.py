@@ -43,6 +43,8 @@ def _trade_to_dict(trade: TradeRecord) -> dict:
         "closed_at": trade.closed_at.isoformat(),
         "pnl": trade.pnl,
         "exit_reason": trade.exit_reason,
+        "charges_estimate": trade.charges_estimate,
+        "net_pnl_estimate": trade.net_pnl_estimate,
     }
 
 
@@ -64,6 +66,8 @@ def _dict_to_trade(value: object) -> TradeRecord | None:
             closed_at=closed_at,
             pnl=float(value["pnl"]),
             exit_reason=str(value["exit_reason"]),
+            charges_estimate=(value.get("charges_estimate") if isinstance(value.get("charges_estimate"), dict) else None),
+            net_pnl_estimate=(float(value["net_pnl_estimate"]) if value.get("net_pnl_estimate") is not None else None),
         )
     except (KeyError, TypeError, ValueError, OverflowError):
         return None
@@ -157,6 +161,7 @@ def _position_to_dict(position) -> dict:
         "initial_quantity": position.initial_quantity,
         "exit_filled_quantity": position.exit_filled_quantity,
         "exit_proceeds": position.exit_proceeds,
+        "exit_order_count": position.exit_order_count,
         "exit_reason": position.exit_reason,
     }
 
@@ -209,6 +214,7 @@ def _dict_to_position(payload: object, today: date):
             initial_quantity=int(payload.get("initial_quantity", payload["quantity"])),
             exit_filled_quantity=int(payload.get("exit_filled_quantity", 0)),
             exit_proceeds=float(payload.get("exit_proceeds", 0.0)),
+            exit_order_count=int(payload.get("exit_order_count", 0)),
             exit_reason=str(payload.get("exit_reason", "")),
             quote_stale=True,
             quote_source="restart_restore",
@@ -235,6 +241,7 @@ def _dict_to_position(payload: object, today: date):
         or position.exit_filled_quantity + position.quantity != position.initial_quantity
         or position.exit_filled_quantity < 0
         or position.exit_proceeds < 0
+        or position.exit_order_count < 0
         or (position.exit_filled_quantity == 0 and position.exit_proceeds != 0)
         or (position.exit_filled_quantity > 0 and position.exit_proceeds <= 0)
         or signal.action.upper() != "BUY"
