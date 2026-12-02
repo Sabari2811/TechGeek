@@ -49,6 +49,23 @@ def calculate_atr_stop_target(entry_price: float, option_atr: float,
     return round(stop, 2), round(target, 2)
 
 
+def calculate_atr_trailing_stop(current_stop: float, high_water_mark: float,
+                                option_atr: float, atr_multiplier: float = 1.5,
+                                target_price: float | None = None) -> float:
+    """Ratchet a long-option premium stop upward only; never widen initial risk."""
+    values = (current_stop, high_water_mark, option_atr, atr_multiplier)
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values):
+        raise ValueError("trailing-stop inputs must be positive finite numbers")
+    if high_water_mark < current_stop:
+        raise ValueError("high-water mark cannot be below the current stop")
+    candidate = high_water_mark - option_atr * atr_multiplier
+    if target_price is not None:
+        if not isinstance(target_price, (int, float)) or not math.isfinite(target_price) or target_price <= current_stop:
+            raise ValueError("target must be finite and above the current stop")
+        candidate = min(candidate, target_price - 0.01)
+    return round(max(current_stop, candidate), 2)
+
+
 def cap_quantity_to_lots(raw_quantity: int, lot_size: int, max_lots: int) -> int:
     """Round risk-sized quantity down to a valid lot, capped at max_lots."""
     if any(not isinstance(value, int) or isinstance(value, bool) for value in (raw_quantity, lot_size, max_lots)):
