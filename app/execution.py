@@ -239,6 +239,9 @@ class ExecutionEngine:
                 "score": signal.score, "score_components": signal.score_components,
                 "checks": signal.checks, "signal_reason": signal.reason,
                 "market_phase": signal.market_phase, "direction_bias": signal.direction_bias,
+                "stop_model": signal.stop_model, "option_atr": signal.atr_value,
+                "atr_period": signal.atr_period, "atr_interval": signal.atr_interval,
+                "reward_risk": signal.reward_risk,
                 "position_opened_at": self.position.opened_at.isoformat(),
             })
             record_audit_event("paper_order_simulated", {
@@ -257,6 +260,11 @@ class ExecutionEngine:
                 "position_opened_at": self.position.opened_at.isoformat(),
                 "stop_price": signal.stop,
                 "target_price": signal.target,
+                "stop_model": signal.stop_model,
+                "option_atr": signal.atr_value,
+                "atr_period": signal.atr_period,
+                "atr_interval": signal.atr_interval,
+                "reward_risk": signal.reward_risk,
                 "probability": signal.probability,
                 "fair_value": signal.fair_value,
                 "expected_value": signal.expected_value,
