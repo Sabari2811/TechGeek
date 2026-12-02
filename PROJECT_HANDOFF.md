@@ -435,6 +435,8 @@ No live order routing was enabled or used during these changes.
 
 ## Premium ATR and liquidity-cluster review — 2026-12-02
 
+> The findings and 1-minute ATR proposal in this historical review describe the pre-implementation baseline. The later implementation section below supersedes them with the verified 5-minute OHLC pipeline and 14-period Wilder ATR.
+
 - User selected an ATR-based stop calculated from the selected option contract's own premium history. Do not use NIFTY spot ATR or the current spot-derived stop distance for this policy.
 - Current `MarketState` stores only NIFTY spot observations; `OptionQuote` is a single option-chain snapshot with LTP/bid/ask and local observation time. There is no per-contract option OHLC history or candle API wired into `IndstocksClient`. Therefore a genuine ATR stop cannot yet be calculated safely from current persisted inputs.
 - Implementation prerequisite: verify an official historical/intraday candle source for the exact option security ID, or build time-bucketed option OHLC bars from continuous LTP observations. If aggregating, mark incomplete/gapped bars and block ATR-based entries until the selected contract has sufficient valid completed bars. A reasonable proposed baseline to confirm is 14 completed 1-minute bars with a 1.5 ATR stop multiplier; retain the existing 1.8R target only after the stop methodology and sizing are consistently applied.
