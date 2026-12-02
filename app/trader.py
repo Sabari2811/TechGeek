@@ -489,25 +489,33 @@ async def run():
                     if (regime_result
                             and regime_result.get("entry_allowed") is True
                             and not option_direction_matches(p.signal.option_type, regime_result)):
-                        record_audit_event("position_regime_reversal", {
-                            "security_id": p.signal.security_id,
-                            "symbol": p.signal.symbol,
-                            "option_type": p.signal.option_type,
-                            "opened_at": p.opened_at.isoformat(),
-                            "quantity": p.quantity,
-                            "regime": regime_result,
-                            "exit_price_basis": exit_price_basis,
-                            "exit_price": exit_price,
-                            "reason": "confirmed NIFTY regime moved against the open option direction",
-                        })
                         closed = await execution.exit(exit_price, "REGIME REVERSAL", price_basis=exit_price_basis)
                         if closed is None:
+                            record_audit_event("position_regime_reversal_partial", {
+                                "security_id": p.signal.security_id,
+                                "symbol": p.signal.symbol,
+                                "opened_at": p.opened_at.isoformat(),
+                                "remaining_quantity": execution.position.quantity if execution.position else 0,
+                                "regime": regime_result,
+                                "reason": "opposing regime exit did not fully close the PAPER position",
+                            })
                             Terminal.waiting(
                                 state.spot,
                                 f"Partial regime-reversal exit fill; {execution.position.quantity} units remain open.",
                             )
                             await asyncio.sleep(CONFIG.poll_seconds)
                             continue
+                        record_audit_event("position_regime_reversal", {
+                            "security_id": p.signal.security_id,
+                            "symbol": p.signal.symbol,
+                            "option_type": p.signal.option_type,
+                            "opened_at": p.opened_at.isoformat(),
+                            "quantity": closed.quantity,
+                            "regime": regime_result,
+                            "exit_price_basis": exit_price_basis,
+                            "exit_price": exit_price,
+                            "reason": "confirmed NIFTY regime moved against the open option direction",
+                        })
                         risk.record_trade(closed.realized_pnl)
                         learning.record(
                             p.signal, closed.realized_pnl,
