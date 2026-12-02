@@ -419,26 +419,6 @@ async def run():
                     p.quote_age_seconds = float(live_quote.get("response_latency_seconds", 0.0))
                     p.quote_source = live_quote.get("source", "full_quote")
                     p.quote_stale = p.quote_age_seconds > CONFIG.stale_seconds
-                    record_audit_event("position_quote", {
-                        "security_id": p.signal.security_id,
-                        "symbol": p.signal.symbol,
-                        "option_type": p.signal.option_type,
-                        "strike": p.signal.strike,
-                        "opened_at": p.opened_at.isoformat(),
-                        "quantity": p.quantity,
-                        "entry_price": p.entry_price,
-                        "stop_price": p.signal.stop,
-                        "target_price": p.signal.target,
-                        "ltp": p.current_price,
-                        "bid": p.quote_bid,
-                        "ask": p.quote_ask,
-                        "quote_source": p.quote_source,
-                        "quote_age_seconds": p.quote_age_seconds,
-                        "quote_freshness_basis": live_quote.get("freshness_basis", "unknown"),
-                        "quote_stale": p.quote_stale,
-                        "exit_price_basis": ("BID" if p.quote_bid > 0 else "LTP_ESTIMATE"),
-                        "exit_price_executable": p.quote_bid > 0,
-                    })
                 except Exception as exc:
                     # Never silently treat the old option-chain LTP as current.
                     # Keep the last observed price for display, but block
@@ -484,6 +464,27 @@ async def run():
                                     "target_price_unchanged": p.signal.target,
                                     "reason": "one-way premium ATR trail; stop never widened",
                                 })
+
+                    record_audit_event("position_quote", {
+                        "security_id": p.signal.security_id,
+                        "symbol": p.signal.symbol,
+                        "option_type": p.signal.option_type,
+                        "strike": p.signal.strike,
+                        "opened_at": p.opened_at.isoformat(),
+                        "quantity": p.quantity,
+                        "entry_price": p.entry_price,
+                        "stop_price": p.signal.stop,
+                        "target_price": p.signal.target,
+                        "ltp": p.current_price,
+                        "bid": p.quote_bid,
+                        "ask": p.quote_ask,
+                        "quote_source": p.quote_source,
+                        "quote_age_seconds": p.quote_age_seconds,
+                        "quote_freshness_basis": live_quote.get("freshness_basis", "unknown"),
+                        "quote_stale": False,
+                        "exit_price_basis": ("BID" if p.quote_bid > 0 else "LTP_ESTIMATE"),
+                        "exit_price_executable": p.quote_bid > 0,
+                    })
 
                     if (regime_result
                             and regime_result.get("entry_allowed") is True
@@ -579,6 +580,28 @@ async def run():
                         Terminal.closed(closed, state.spot)
                         await asyncio.sleep(1)
                         continue
+
+                else:
+                    record_audit_event("position_quote", {
+                        "security_id": p.signal.security_id,
+                        "symbol": p.signal.symbol,
+                        "option_type": p.signal.option_type,
+                        "strike": p.signal.strike,
+                        "opened_at": p.opened_at.isoformat(),
+                        "quantity": p.quantity,
+                        "entry_price": p.entry_price,
+                        "stop_price": p.signal.stop,
+                        "target_price": p.signal.target,
+                        "ltp": p.current_price,
+                        "bid": p.quote_bid,
+                        "ask": p.quote_ask,
+                        "quote_source": p.quote_source,
+                        "quote_age_seconds": p.quote_age_seconds,
+                        "quote_freshness_basis": live_quote.get("freshness_basis", "unknown") if live_quote else "unavailable",
+                        "quote_stale": True,
+                        "exit_price_basis": ("BID" if p.quote_bid > 0 else "LTP_ESTIMATE"),
+                        "exit_price_executable": p.quote_bid > 0,
+                    })
 
                 if not CONFIG.entries_allowed():
                     # A stale chain quote or last-traded price is not an
