@@ -111,9 +111,9 @@ def calculate_atr(candles: list[Candle], period: int = ATR_PERIOD) -> AtrResult:
     for tr in true_ranges[period:]:
         atr = ((atr * (period - 1)) + tr) / period
     if not math.isfinite(atr) or atr <= 0:
-        return AtrResult(False, period=period, bars_used=len(window),
+        return AtrResult(False, period=period, bars_used=len(run),
                          reason="ATR is non-positive or non-finite")
-    return AtrResult(True, atr, period, "5minute", len(window),
+    return AtrResult(True, atr, period, "5minute", len(run),
                      run[-1].timestamp + timedelta(seconds=BAR_SECONDS), "ready")
 
 def atr_from_payload(payload: dict, security_id: str, as_of: datetime,
