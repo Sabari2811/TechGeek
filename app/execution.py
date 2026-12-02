@@ -178,8 +178,6 @@ class ExecutionEngine:
             )
 
     async def enter(self, signal: TradeSignal, quantity: int) -> Position:
-        # Defense in depth: no caller may bypass the mathematical/strategy checklist.
-        self._validate_mandatory_checks(signal)
         kill_enabled, kill_reason = kill_switch_status()
         if kill_enabled:
             raise RuntimeError(f"Entry blocked by persistent kill switch: {kill_reason}")
@@ -187,6 +185,8 @@ class ExecutionEngine:
             raise RuntimeError("Cannot enter: a position is already open")
         if quantity <= 0:
             raise ValueError("Entry quantity must be positive")
+        # Defense in depth: no caller may bypass the mathematical/strategy checklist.
+        self._validate_mandatory_checks(signal)
         signal.quantity = quantity
         entry, qty = signal.entry, quantity
         if CONFIG.live_enabled():
