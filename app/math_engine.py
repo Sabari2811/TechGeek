@@ -479,6 +479,34 @@ class QuantEngine:
             "Entry phase": phase in {"EARLY_CONFIRMATION", "BREAKOUT"},
             "Direction aligned": direction == "NEUTRAL" or direction == aligned,
         }
+        # Every item displayed in the entry checklist is a mandatory gate.
+        # Keep the existing formulas/thresholds; fail closed if any check is false.
+        metrics["checks"] = dict(checks)
+        checklist_reasons = {
+            "Mathematical valuation": ("mathematical_valuation", "FAIR_VALUE_BELOW_MARKET"),
+            "Probability evidence": ("probability_evidence", "PROBABILITY_CHECK_FAILED"),
+            "IV / RV data": ("iv_rv_data", "IV_RV_CHECK_FAILED"),
+            "OI activity": ("oi_activity", "OI_ACTIVITY_MISSING"),
+            "Volume activity": ("volume_activity", "VOLUME_ACTIVITY_MISSING"),
+            "Greeks available": ("greeks_available", "GREEKS_MISSING"),
+            "Positive net EV": ("positive_net_ev", "NON_POSITIVE_NET_EV"),
+            "Spread within limit": ("spread_within_limit", "SPREAD_TOO_WIDE"),
+            "Entry phase": ("entry_phase", "MARKET_PHASE_WAIT"),
+            "Direction aligned": ("direction_aligned", "DIRECTION_MISMATCH"),
+        }
+        for label, (gate, reason) in checklist_reasons.items():
+            if not checks[label]:
+                extra = {
+                    "failed_check": label,
+                    "checks": dict(checks),
+                    "fair": fair,
+                    "ltp": q.ltp,
+                    "probability": probability,
+                    "net_expected_value": net_ev,
+                }
+                return reject(gate, reason, extra)
+            passed(gate)
+        metrics["gate_results"] = dict(gates)
         return TradeSignal(
             action="BUY", option_type=q.option_type, strike=q.strike,
             security_id=q.security_id, symbol=q.symbol, entry=q.ask,
