@@ -163,7 +163,9 @@ def write_daily_report(day: date) -> dict:
         f"# QuantNifty Daily Trade Report — {day.isoformat()}",
         "",
         f"- Closed ledger trades: {report['summary']['closed_session_ledger_trades']}",
-        f"- Recorded session P&L: ₹{report['summary']['recorded_session_ledger_pnl']:,.2f}",
+        f"- Gross P&L: ₹{report['summary']['gross_pnl']:,.2f}",
+        f"- Estimated charges: ₹{report['summary']['total_estimated_charges']:,.2f}" if report['summary']['total_estimated_charges'] is not None else "- Estimated charges: incomplete",
+        f"- Net P&L estimate: ₹{report['summary']['net_pnl_estimate']:,.2f}" if report['summary']['net_pnl_estimate'] is not None else "- Net P&L estimate: unavailable",
         f"- Accepted execution/monitoring events: {report['summary']['accepted_execution_or_monitoring_candidates']}",
         f"- Candidates evaluated: {report['summary']['candidates_evaluated']}",
         f"- Rejection/block events: {report['summary']['signal_rejection_and_candidate_block_events']}",
@@ -176,7 +178,7 @@ def write_daily_report(day: date) -> dict:
         for i, t in enumerate(report["trades"], 1):
             analysis.append(
                 f"{i}. {t['symbol']} — entry ₹{t['entry_price']:.2f}, exit ₹{t['exit_price']:.2f}, "
-                f"qty {t['quantity']}, P&L ₹{t['gross_or_recorded_pnl']:.2f}; {t['exit_reason']}."
+                f"qty {t['quantity']}, gross ₹{t['gross_pnl']:.2f}, charges {t['estimated_charges'] if t['estimated_charges'] is not None else 'n/a'}, net estimate {t['net_pnl_estimate'] if t['net_pnl_estimate'] is not None else 'n/a'}; {t['exit_reason']}."
             )
     else:
         analysis.append("No closed trades found in the session ledger.")
