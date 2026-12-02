@@ -26,7 +26,8 @@ def aggregate_15m(candles: list[Candle]) -> list[Candle]:
 
 def classify_market_regime(candles: list[Candle]) -> dict:
     """Classify 15m structure plus 5m momentum; uncertain states never authorize entry."""
-    bars = sorted(candles, key=lambda c: c.timestamp)
+    unique = {c.timestamp: c for c in candles}
+    bars = [unique[key] for key in sorted(unique)]
     if len(bars) < 6:
         return {"regime":"INSUFFICIENT_DATA","direction":"NEUTRAL","confidence":0.0,
                 "entry_allowed":False,"reason":f"need 6 completed 5-minute candles; have {len(bars)}"}
