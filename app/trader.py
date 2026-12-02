@@ -23,6 +23,20 @@ from .research_sync import upload_pending_batches
 from .storage import DATA_ROOT, CAMPAIGN_ID, LEGACY_DATA_ROOT
 
 
+def _entry_audit_policy(
+    startup_monitor_only: bool,
+    kill_switch_enabled: bool,
+    kill_switch_reason: str,
+) -> tuple[str, str]:
+    """Classify an eligible candidate without implying execution is permitted."""
+    if startup_monitor_only:
+        return "signal_accepted_for_monitoring", "startup reconciliation safety hold"
+    if kill_switch_enabled:
+        reason = str(kill_switch_reason or "enabled").strip()
+        return "signal_accepted_for_monitoring", f"persistent entry kill switch: {reason}"
+    return "signal_accepted_for_execution", ""
+
+
 async def next_expiry(client: IndstocksClient) -> str:
     r = await client.http.get("/market/instruments/expiries", params={"underlying": "NIFTY", "segment": "DERIVATIVE"})
     r.raise_for_status()
@@ -600,9 +614,14 @@ async def run():
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
+            entry_kill_enabled, entry_kill_reason = kill_switch_status()
+            acceptance_event, execution_block_reason = _entry_audit_policy(
+                monitor_only, entry_kill_enabled, entry_kill_reason
+            )
             record_audit_event(
-                "signal_accepted_for_monitoring" if monitor_only else "signal_accepted_for_execution",
+                acceptance_event,
                 {
+                "execution_block_reason": execution_block_reason or None,
                 "security_id": signal.security_id,
                 "symbol": signal.symbol,
                 "option_type": signal.option_type,
@@ -643,13 +662,13 @@ async def run():
                 "depth_levels": len(raw_depth.get("market_depth", {}).get("depth", [])),
             })
 
-            if monitor_only:
-                # Continue ranking candidates during a startup hold, but never
-                # pass a candidate to the execution engine.
+            if execution_block_reason:
+                # Continue collecting candidate evidence while any entry hold is
+                # active. Exits for an existing position are handled above.
                 Terminal.waiting(
                     state.spot,
                     (
-                        f"MONITOR ONLY — candidate {signal.symbol} | "
+                        f"MONITOR ONLY — {execution_block_reason} | candidate {signal.symbol} | "
                         f"entry ₹{signal.entry:.2f} | netEV ₹{signal.net_expected_value:.2f} | "
                         f"probability {signal.probability:.1%}. Order execution is disabled."
                     ),
