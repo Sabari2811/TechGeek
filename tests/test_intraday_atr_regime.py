@@ -139,3 +139,32 @@ def test_atr_trailing_stop_only_moves_up_and_never_widens_risk():
 
 def test_atr_trailing_stop_is_capped_below_fixed_target():
     assert calculate_atr_trailing_stop(318.0, 400.0, 8.0, 1.5, 351.6) == 351.59
+
+
+def test_execution_boundary_requires_valid_option_atr_evidence():
+    from app.execution import ExecutionEngine
+    from app.models import TradeSignal
+
+    checks = {
+        "Mathematical valuation": True,
+        "Probability evidence": True,
+        "IV / RV data": True,
+        "OI activity": True,
+        "Volume activity": True,
+        "Greeks available": True,
+        "Positive net EV": True,
+        "Spread within limit": True,
+        "Entry phase": True,
+        "Direction aligned": True,
+        "Option premium ATR": False,
+    }
+    signal = TradeSignal(
+        action="BUY", option_type="CE", strike=25000, security_id="123",
+        symbol="NIFTY-25000-CE", entry=330, stop=318, target=351.6,
+        quantity=65, probability=0.7, fair_value=340, expected_value=15,
+        net_expected_value=12, reason="test", checks=checks,
+        stop_model="OPTION_PREMIUM_ATR", atr_value=8,
+        atr_period=14, atr_interval="5minute", reward_risk=1.8,
+    )
+    with pytest.raises(RuntimeError, match="Option premium ATR"):
+        ExecutionEngine._validate_mandatory_checks(signal)
