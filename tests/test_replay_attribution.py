@@ -1,4 +1,4 @@
-from app.models import SignalAudit
+from app.models import SignalAudit, OptionQuote
 from backtest import replay
 
 
@@ -7,7 +7,7 @@ def _run_with_audit(monkeypatch, audit):
         {"timestamp": "2026-10-21T10:00:00+05:30", "data": {"strikes": {}}}
     ])
     def load_state(state, data, timestamp=None):
-        state.options["dummy"] = object()
+        state.options["dummy"] = OptionQuote(100, "CE", "1", "NIFTY100CE", 10, 9.9, 10.1, 100, 1000, 900, 20)
     monkeypatch.setattr(replay, "load_chain_into_state", load_state)
     monkeypatch.setattr(replay.QuantEngine, "best_signal", lambda *args, **kwargs: (kwargs["audit"].__dict__.update(audit.__dict__) or None))
     return replay.replay_file("unused.jsonl")
