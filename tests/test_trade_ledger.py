@@ -28,6 +28,8 @@ def test_trade_record_round_trips_through_session_state(tmp_path, monkeypatch):
     assert loaded[0].exit_price == trade.exit_price
     assert loaded[0].pnl == trade.pnl
     assert loaded[0].exit_reason == "TARGET"
+    assert loaded[0].charges_estimate is None
+    assert loaded[0].net_pnl_estimate is None
 
 
 def test_previous_day_trade_ledger_is_not_restored(tmp_path, monkeypatch):
