@@ -44,8 +44,8 @@ def test_fair_value_below_ltp_is_a_hard_rejection(monkeypatch):
     q = make_option()
     monkeypatch.setattr(QuantEngine, "phase_metrics", classmethod(lambda cls, state: {"spot_points": 40}))
     monkeypatch.setattr(QuantEngine, "market_phase", classmethod(lambda cls, state: ("EARLY_CONFIRMATION", "BULLISH", 0.8)))
-    monkeypatch.setattr(QuantEngine, "fair_value_proxy", classmethod(lambda cls, state, quote: 90.0))
-    monkeypatch.setattr(QuantEngine, "realized_vol", classmethod(lambda cls, prices, periods_per_year=None: 0.15))
+    monkeypatch.setattr(QuantEngine, "fair_value_proxy", classmethod(lambda cls, state, quote, as_of=None: 90.0))
+    monkeypatch.setattr(QuantEngine, "realized_vol", classmethod(lambda cls, prices, periods_per_year=None, observations=None: 0.15))
     monkeypatch.setattr(QuantEngine, "probability_above", classmethod(lambda cls, spot, level, vol, minutes: 0.95))
 
     signal, reason, metrics = QuantEngine.evaluate_diagnostic(state, q, 5)

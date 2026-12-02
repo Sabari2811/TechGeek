@@ -45,7 +45,12 @@ def replay_file(path: str | Path, min_net_ev: float = 10.0) -> ReplaySummary:
             continue
         summary.option_snapshots += 1
         audit = SignalAudit()
-        signal = QuantEngine.best_signal(state, min_net_ev, audit=audit)
+        # Use the captured snapshot time for every valuation, Greek, probability
+        # horizon and quote-age calculation. Missing timestamps fall back to the
+        # timestamp assigned by load_chain_into_state.
+        signal = QuantEngine.best_signal(
+            state, min_net_ev, audit=audit, as_of=timestamp or state.timestamp
+        )
         if signal:
             summary.signal_snapshots += 1
         if audit.phase not in {"EARLY_CONFIRMATION", "BREAKOUT"}:

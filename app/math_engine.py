@@ -17,15 +17,63 @@ class QuantEngine:
     """
 
     @staticmethod
+    def _normalize_as_of(value: datetime | None) -> datetime:
+        """Return an offset-aware IST timestamp for live and historical calculations."""
+        if value is None:
+            return datetime.now(IST)
+        if value.tzinfo is None:
+            return value.replace(tzinfo=IST)
+        return value.astimezone(IST)
+
+    @staticmethod
     def returns(prices: list[float]) -> list[float]:
         return [math.log(b / a) for a, b in zip(prices, prices[1:]) if a > 0 and b > 0]
 
     @classmethod
-    def realized_vol(cls, prices: list[float], periods_per_year: int | None = None) -> float:
-        # The live option-chain loop polls roughly every 2 seconds. The previous
-        # annualization assumed 1-minute observations, overstating/understating RV
-        # depending on poll cadence. Use the configured polling interval so the
-        # volatility scale matches the actual observation spacing.
+    def realized_vol(
+        cls,
+        prices: list[float],
+        periods_per_year: int | None = None,
+        observations: list[tuple[datetime, float]] | None = None,
+    ) -> float:
+        """Annualized realized volatility.
+
+        Timestamped observations use realized variance per elapsed second, so
+        irregular polling intervals and unchanged-price gaps are handled using
+        their actual elapsed time. Price-only legacy/test histories retain the
+        configured-poll-interval fallback for backward compatibility.
+        """
+        if observations:
+            valid: list[tuple[datetime, float]] = []
+            for timestamp, price in observations[-240:]:
+                if not isinstance(timestamp, datetime):
+                    continue
+                try:
+                    normalized = cls._normalize_as_of(timestamp)
+                    value = float(price)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not math.isfinite(value) or value <= 0:
+                    continue
+                if valid and normalized <= valid[-1][0]:
+                    continue
+                valid.append((normalized, value))
+            if len(valid) < 21:
+                return 0.0
+            squared_returns = [
+                math.log(current_price / previous_price) ** 2
+                for (_, previous_price), (_, current_price) in zip(valid, valid[1:])
+            ]
+            elapsed_seconds = (valid[-1][0] - valid[0][0]).total_seconds()
+            if elapsed_seconds <= 0:
+                return 0.0
+            trading_seconds_per_year = 252 * 375 * 60
+            return math.sqrt(
+                sum(squared_returns) / elapsed_seconds * trading_seconds_per_year
+            )
+
+        # Legacy histories have no timestamps; preserve the prior configured
+        # polling-interval assumption rather than inventing elapsed times.
         if periods_per_year is None:
             periods_per_year = int(252 * 375 * 60 / max(CONFIG.poll_seconds, 0.5))
         r = cls.returns(prices[-240:])
@@ -64,7 +112,7 @@ class QuantEngine:
             d = datetime.strptime(expiry, "%Y-%m-%d").date()
         except ValueError:
             return 0.0
-        now = now or datetime.now(IST)
+        now = QuantEngine._normalize_as_of(now)
         expiry_dt = datetime.combine(d, time(15, 30), tzinfo=IST)
         seconds = max(60.0, (expiry_dt - now).total_seconds())
         return seconds / (365.0 * 24.0 * 60.0 * 60.0)
@@ -73,9 +121,10 @@ class QuantEngine:
     def black_scholes_greeks(cls, spot: float, strike: float, iv: float,
                              option_type: str, expiry: str,
                              risk_free_rate: float | None = None,
-                             dividend_yield: float | None = None) -> dict[str, float]:
+                             dividend_yield: float | None = None,
+                             as_of: datetime | None = None) -> dict[str, float]:
         sigma = iv / 100.0 if iv > 1.0 else iv
-        t = cls.time_to_expiry(expiry)
+        t = cls.time_to_expiry(expiry, as_of)
         if spot <= 0 or strike <= 0 or sigma <= 0 or t <= 0:
             return {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0}
 
@@ -106,12 +155,15 @@ class QuantEngine:
         return {"delta": delta, "gamma": gamma, "theta": theta, "vega": vega}
 
     @classmethod
-    def ensure_greeks(cls, state: MarketState, q: OptionQuote) -> None:
+    def ensure_greeks(cls, state: MarketState, q: OptionQuote,
+                      as_of: datetime | None = None) -> None:
         if q.iv <= 0 or state.spot <= 0 or not state.expiry:
             return
         if abs(q.delta) > 0 or abs(q.gamma) > 0 or abs(q.theta) > 0 or abs(q.vega) > 0:
             return
-        greeks = cls.black_scholes_greeks(state.spot, q.strike, q.iv, q.option_type, state.expiry)
+        greeks = cls.black_scholes_greeks(
+            state.spot, q.strike, q.iv, q.option_type, state.expiry, as_of=as_of
+        )
         q.delta = greeks["delta"]
         q.gamma = greeks["gamma"]
         q.theta = greeks["theta"]
@@ -121,9 +173,10 @@ class QuantEngine:
     def black_scholes_price(cls, spot: float, strike: float, vol: float,
                             option_type: str, expiry: str,
                             risk_free_rate: float | None = None,
-                            dividend_yield: float | None = None) -> float:
+                            dividend_yield: float | None = None,
+                            as_of: datetime | None = None) -> float:
         sigma = vol / 100.0 if vol > 1.0 else vol
-        t = cls.time_to_expiry(expiry)
+        t = cls.time_to_expiry(expiry, as_of)
         if spot <= 0 or strike <= 0 or sigma <= 0 or t <= 0:
             return cls.intrinsic(spot, strike, option_type)
 
@@ -139,12 +192,18 @@ class QuantEngine:
         return strike * disc_r * cls.normal_cdf(-d2) - spot * disc_q * cls.normal_cdf(-d1)
 
     @classmethod
-    def fair_value_proxy(cls, state: MarketState, q: OptionQuote) -> float:
-        """Research fair value using IV/RV and full time-to-expiry."""
-        rv = cls.realized_vol(state.spot_history)
+    def fair_value_proxy(cls, state: MarketState, q: OptionQuote,
+                         as_of: datetime | None = None) -> float:
+        """Research fair value using timestamp-aware RV and the supplied valuation time."""
+        rv = cls.realized_vol(
+            state.spot_history, observations=state.spot_observations
+        )
         iv = q.iv / 100.0 if q.iv > 1 else q.iv
         vol = max(iv, rv, 0.05)
-        return cls.black_scholes_price(state.spot, q.strike, vol, q.option_type, state.expiry or "")
+        return cls.black_scholes_price(
+            state.spot, q.strike, vol, q.option_type, state.expiry or "",
+            as_of=as_of,
+        )
 
     @staticmethod
     def executable_entry_ev(probability: float, entry: float, stop: float,
@@ -367,7 +426,9 @@ class QuantEngine:
 
     @classmethod
     def evaluate_diagnostic(cls, state: MarketState, q: OptionQuote, risk_per_share: float,
-                            target_multiple: float = 1.8, learner=None) -> tuple[TradeSignal | None, str, dict]:
+                            target_multiple: float = 1.8, learner=None,
+                            as_of: datetime | None = None) -> tuple[TradeSignal | None, str, dict]:
+        as_of = cls._normalize_as_of(as_of or state.timestamp)
         metrics = cls.phase_metrics(state)
         phase, direction, phase_confidence = cls.market_phase(state)
         metrics.update({"phase": phase, "direction": direction, "phase_confidence": phase_confidence})
@@ -409,9 +470,11 @@ class QuantEngine:
             return reject("direction_alignment", "DIRECTION_MISMATCH", {"required_direction": aligned})
         passed("direction_alignment")
 
-        cls.ensure_greeks(state, q)
-        fair = cls.fair_value_proxy(state, q)
-        rv = cls.realized_vol(state.spot_history)
+        cls.ensure_greeks(state, q, as_of=as_of)
+        fair = cls.fair_value_proxy(state, q, as_of=as_of)
+        rv = cls.realized_vol(
+            state.spot_history, observations=state.spot_observations
+        )
         iv = q.iv / 100.0 if q.iv > 1 else q.iv
         if iv <= 0:
             return reject("iv_available", "IV_MISSING", {"fair": fair, "iv": iv})
@@ -422,10 +485,12 @@ class QuantEngine:
             return reject("realized_volatility", "RV_INSUFFICIENT", {"fair": fair, "iv": iv, "rv": rv})
         passed("realized_volatility")
 
-        now = datetime.now(IST)
-        session_start = now.replace(hour=9, minute=30, second=0, microsecond=0)
-        session_end = now.replace(hour=15, minute=15, second=0, microsecond=0)
-        minutes = 345.0 if now < session_start else max(5.0, (session_end - now).total_seconds() / 60.0)
+        session_start = as_of.replace(hour=9, minute=30, second=0, microsecond=0)
+        session_end = as_of.replace(hour=15, minute=15, second=0, microsecond=0)
+        minutes = (
+            345.0 if as_of < session_start
+            else max(5.0, (session_end - as_of).total_seconds() / 60.0)
+        )
 
         p_spot = cls.probability_above(state.spot, q.strike, vol, minutes)
         if q.option_type == "PE":
@@ -520,13 +585,18 @@ class QuantEngine:
 
     @classmethod
     def evaluate(cls, state: MarketState, q: OptionQuote, risk_per_share: float,
-                 target_multiple: float = 1.8, learner=None) -> TradeSignal | None:
-        signal, _, _ = cls.evaluate_diagnostic(state, q, risk_per_share, target_multiple, learner)
+                 target_multiple: float = 1.8, learner=None,
+                 as_of: datetime | None = None) -> TradeSignal | None:
+        signal, _, _ = cls.evaluate_diagnostic(
+            state, q, risk_per_share, target_multiple, learner, as_of=as_of
+        )
         return signal
 
     @classmethod
     def best_signal(cls, state: MarketState, min_net_ev: float, learner=None,
-                    audit: SignalAudit | None = None) -> TradeSignal | None:
+                    audit: SignalAudit | None = None,
+                    as_of: datetime | None = None) -> TradeSignal | None:
+        as_of = cls._normalize_as_of(as_of or state.timestamp)
         candidates = []
         risk_per_share = max(5.0, state.spot * 0.001)
         if audit is not None:
@@ -561,13 +631,16 @@ class QuantEngine:
                     audit.calls += 1
                 else:
                     audit.puts += 1
-            signal, reason, metrics = cls.evaluate_diagnostic(state, q, risk_per_share, learner=learner)
+            signal, reason, metrics = cls.evaluate_diagnostic(
+                state, q, risk_per_share, learner=learner, as_of=as_of
+            )
             if audit is not None:
                 quote_ts = q.observed_at
                 if quote_ts is not None and quote_ts.tzinfo is None:
                     quote_ts = quote_ts.replace(tzinfo=IST)
+                quote_ts = cls._normalize_as_of(quote_ts) if quote_ts is not None else None
                 quote_age = (
-                    max(0.0, (datetime.now(IST) - quote_ts).total_seconds())
+                    max(0.0, (as_of - quote_ts).total_seconds())
                     if quote_ts is not None else None
                 )
                 eligible = bool(signal and signal.net_expected_value >= min_net_ev)
