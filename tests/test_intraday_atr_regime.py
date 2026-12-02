@@ -138,7 +138,7 @@ def test_atr_trailing_stop_only_moves_up_and_never_widens_risk():
 
 
 def test_atr_trailing_stop_is_capped_below_fixed_target():
-    assert calculate_atr_trailing_stop(318.0, 400.0, 8.0, 1.5, 351.6) == 351.59
+    assert calculate_atr_trailing_stop(318.0, 400.0, 8.0, 1.5, 351.6) == 351.55
 
 
 def test_execution_boundary_requires_valid_option_atr_evidence():
@@ -217,3 +217,9 @@ def test_historical_candle_client_rejects_more_than_five_instruments():
         await client.close()
 
     asyncio.run(scenario())
+
+
+def test_atr_trailing_stop_rounds_up_to_option_tick_without_widening():
+    result = calculate_atr_trailing_stop(318.03, 340.0, 8.0, 1.5, 351.6)
+    assert result == 328.05
+    assert result >= 318.03
