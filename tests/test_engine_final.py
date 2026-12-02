@@ -9,7 +9,7 @@ def make_state():
 
 
 def make_option():
-    return OptionQuote(25000, "CE", "1", "NIFTY", 100, 99.5, 100.5, 500, 10000, 9990, 14, delta=0.5, gamma=0.01)
+    return OptionQuote(25000, "CE", "1", "NIFTY", 100, 99.5, 100.5, 500, 10000, 9990, 14, delta=0.5, gamma=0.01, atr_5m=2.0, atr_ready=True, atr_reason="ready", atr_bars_used=14)
 
 
 def test_soft_score_components_do_not_require_perfect_alignment():
