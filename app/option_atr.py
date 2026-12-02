@@ -82,31 +82,39 @@ def calculate_atr(candles: list[Candle], period: int = ATR_PERIOD) -> AtrResult:
     ordered = sorted((c for c in candles if isinstance(c, Candle)), key=lambda c: c.timestamp)
     deduped = {c.timestamp: c for c in ordered}
     ordered = [deduped[key] for key in sorted(deduped)]
-    if len(ordered) < period:
-        return AtrResult(False, period=period, bars_used=len(ordered),
-                         reason=f"need {period} completed bars; have {len(ordered)}")
-    window = ordered[-period:]
-    for previous, current in zip(window, window[1:]):
-        if (current.timestamp - previous.timestamp).total_seconds() != BAR_SECONDS:
-            return AtrResult(False, period=period, bars_used=len(window),
-                             reason="gap in required ATR candle window")
+    if not ordered:
+        return AtrResult(False, period=period, bars_used=0, reason="no completed candles")
+    # Wilder smoothing must be seeded by an initial period of true ranges,
+    # then recursively updated with every subsequent contiguous session bar.
+    # If the provider has a gap, restart from the latest contiguous suffix.
+    run_start = len(ordered) - 1
+    while run_start > 0 and (
+        ordered[run_start].timestamp - ordered[run_start - 1].timestamp
+    ).total_seconds() == BAR_SECONDS:
+        run_start -= 1
+    run = ordered[run_start:]
+    if len(run) < period:
+        return AtrResult(False, period=period, bars_used=len(run),
+                         reason=f"need {period} consecutive completed bars; have {len(run)}")
     true_ranges = []
     previous_close = None
-    for candle in window:
+    for candle in run:
         tr = (candle.high - candle.low) if previous_close is None else max(
             candle.high - candle.low, abs(candle.high - previous_close),
             abs(candle.low - previous_close))
         if not math.isfinite(tr) or tr <= 0:
-            return AtrResult(False, period=period, bars_used=len(window),
+            return AtrResult(False, period=period, bars_used=len(run),
                              reason="invalid true range in ATR window")
         true_ranges.append(tr)
         previous_close = candle.close
-    atr = sum(true_ranges) / period
+    atr = sum(true_ranges[:period]) / period
+    for tr in true_ranges[period:]:
+        atr = ((atr * (period - 1)) + tr) / period
     if not math.isfinite(atr) or atr <= 0:
         return AtrResult(False, period=period, bars_used=len(window),
                          reason="ATR is non-positive or non-finite")
     return AtrResult(True, atr, period, "5minute", len(window),
-                     window[-1].timestamp + timedelta(seconds=BAR_SECONDS), "ready")
+                     run[-1].timestamp + timedelta(seconds=BAR_SECONDS), "ready")
 
 def atr_from_payload(payload: dict, security_id: str, as_of: datetime,
                      period: int = ATR_PERIOD, segment: str = "NFO") -> AtrResult:
