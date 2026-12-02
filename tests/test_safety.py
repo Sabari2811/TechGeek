@@ -28,7 +28,13 @@ def test_paper_entry_never_calls_broker_order(monkeypatch, tmp_path):
     signal = TradeSignal(
         action="BUY", option_type="CE", strike=23400, security_id="1", symbol="NIFTY",
         entry=100, stop=90, target=120, quantity=1, probability=0.6,
-        fair_value=105, expected_value=12, net_expected_value=10, reason="test"
+        fair_value=105, expected_value=12, net_expected_value=10, reason="test",
+        checks={
+            "Mathematical valuation": True, "Probability evidence": True,
+            "IV / RV data": True, "OI activity": True, "Volume activity": True,
+            "Greeks available": True, "Positive net EV": True,
+            "Spread within limit": True, "Entry phase": True, "Direction aligned": True,
+        },
     )
     position = asyncio.run(ExecutionEngine(Client()).enter(signal, 1))
     assert position.entry_price == 100
