@@ -173,3 +173,17 @@ def test_replay_applies_one_way_atr_trailing_stop_updates(tmp_path):
     assert result.exit_reason == "STOP_TRIGGER_OBSERVED"
     assert result.stop_price == 105
     assert result.exit_price == 103.5
+
+
+def test_replay_ignores_stale_position_quotes(tmp_path):
+    audit = tmp_path / "audit.jsonl"
+    payload = {
+        "security_id": "42", "symbol": "OPT", "opened_at": "open-time",
+        "quantity": 10, "entry_price": 100, "stop_price": 90, "target_price": 120,
+        "ltp": 80, "bid": 79, "quote_stale": True,
+    }
+    audit.write_text(json.dumps(_event("2026-10-22T10:00:00+05:30", "position_quote", payload)))
+    result = replay_position_quotes(audit)[0]
+    assert result.quote_count == 0
+    assert result.exit_reason == "OPEN_AT_END_OF_CAPTURE"
+    assert any("stale quote ignored" in warning for warning in result.data_warnings)
