@@ -12,7 +12,7 @@ from .market import IndstocksClient, load_chain_into_state, extract_market_depth
 from .strike_selection import select_strategy_option_chain
 from .math_engine import QuantEngine
 from .microstructure import MicrostructureEngine, MicrostructureState
-from .risk import RiskManager, cap_quantity_to_lots, daily_risk_check
+from .risk import RiskManager, calculate_atr_trailing_stop, cap_quantity_to_lots, daily_risk_check
 from .option_atr import AtrResult, atr_from_payload, parse_candles
 from .regime import classify_market_regime, option_direction_matches
 from .execution import ExecutionEngine
@@ -437,14 +437,13 @@ async def run():
                         p.high_water_mark = max(p.high_water_mark, live_ltp)
                         if position_atr_result and position_atr_result.ready:
                             p.current_atr = position_atr_result.atr
-                            trail_candidate = (
-                                p.high_water_mark
-                                - CONFIG.option_atr_multiplier * p.current_atr
+                            trail_candidate = calculate_atr_trailing_stop(
+                                p.signal.stop, p.high_water_mark, p.current_atr,
+                                CONFIG.option_atr_multiplier, p.signal.target,
                             )
-                            trail_candidate = min(trail_candidate, p.signal.target - 0.01)
                             if trail_candidate > p.signal.stop:
                                 previous_stop = p.signal.stop
-                                p.signal.stop = round(trail_candidate, 2)
+                                p.signal.stop = trail_candidate
                                 save_open_position(p, today)
                                 record_audit_event("atr_trailing_stop_raised", {
                                     "security_id": p.signal.security_id,
