@@ -1,4 +1,5 @@
 import asyncio
+import math
 import uuid
 from datetime import datetime
 
@@ -170,6 +171,13 @@ class ExecutionEngine:
             "Direction aligned",
         )
         checks = signal.checks or {}
+        if signal.stop_model == "OPTION_PREMIUM_ATR":
+            required = required + ("Option premium ATR",)
+            if (not isinstance(signal.atr_value, (int, float))
+                    or not math.isfinite(signal.atr_value) or signal.atr_value <= 0
+                    or signal.atr_period != 14 or signal.atr_interval != "5minute"
+                    or not (0 < signal.stop < signal.entry < signal.target)):
+                raise RuntimeError("Entry blocked: invalid option-premium ATR stop model")
         failed = [name for name in required if checks.get(name) is not True]
         if failed:
             raise RuntimeError(
