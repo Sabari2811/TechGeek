@@ -1,11 +1,12 @@
+import json
 from datetime import datetime
 from types import SimpleNamespace
 
-from app import execution as execution_module
+from app import execution as execution_module, paper_journal
 from app.models import TradeSignal
 
 
-def test_paper_entry_and_exit_emit_explicit_simulated_order_audit(monkeypatch, isolated_execution_paper_journal):
+def test_paper_entry_and_exit_emit_explicit_simulated_order_audit(monkeypatch, isolated_execution_paper_journal, tmp_path):
     events = []
     monkeypatch.setattr(execution_module, "CONFIG", SimpleNamespace(
         mode="PAPER", live_enabled=lambda: False
@@ -57,6 +58,17 @@ def test_paper_entry_and_exit_emit_explicit_simulated_order_audit(monkeypatch, i
         assert closed.realized_pnl == 650.0
 
     asyncio.run(scenario())
+
+    journal_files = list(paper_journal.PAPER_TRADE_ROOT.glob("*.jsonl"))
+    assert len(journal_files) == 1
+    journal_rows = [
+        json.loads(line)
+        for line in journal_files[0].read_text(encoding="utf-8").splitlines()
+    ]
+    assert [row["event"] for row in journal_rows] == [
+        "paper_entry_filled", "paper_exit_filled"
+    ]
+    assert paper_journal.PAPER_TRADE_ROOT.parent == tmp_path
 
     paper_events = [payload for name, payload in events if name == "paper_order_simulated"]
     assert len(paper_events) == 2
