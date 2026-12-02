@@ -655,6 +655,8 @@ async def run():
                 session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
                 end_ms = int(datetime.now(IST).timestamp() * 1000)
                 codes = list(dict.fromkeys(q.security_id for q in option_quotes if q.security_id))
+                active_ids = set(codes)
+                option_atr_cache = {sid: item for sid, item in option_atr_cache.items() if sid in active_ids}
                 for offset in range(0, len(codes), 5):
                     batch_ids = codes[offset:offset + 5]
                     try:
@@ -694,15 +696,16 @@ async def run():
                 option_quote.atr_last_candle_close = result.last_candle_close
                 if result.ready:
                     atr_ready_count += 1
-            record_audit_event("option_atr_universe", {
-                "timestamp_ist": datetime.now(IST).isoformat(),
-                "contracts": len(option_quotes),
-                "atr_ready_contracts": atr_ready_count,
-                "atr_period": CONFIG.option_atr_period,
-                "atr_interval": "5minute",
-                "atr_multiplier": CONFIG.option_atr_multiplier,
-                "reward_risk": CONFIG.reward_risk,
-            })
+            if refresh_option_atr:
+                record_audit_event("option_atr_universe", {
+                    "timestamp_ist": datetime.now(IST).isoformat(),
+                    "contracts": len(option_quotes),
+                    "atr_ready_contracts": atr_ready_count,
+                    "atr_period": CONFIG.option_atr_period,
+                    "atr_interval": "5minute",
+                    "atr_multiplier": CONFIG.option_atr_multiplier,
+                    "reward_risk": CONFIG.reward_risk,
+                })
 
             audit = SignalAudit()
             signal = QuantEngine.best_signal(state, CONFIG.min_net_ev, learner=learning, audit=audit)
