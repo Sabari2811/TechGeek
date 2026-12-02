@@ -406,3 +406,17 @@ No live order routing was enabled or used during these changes.
 - PR #43 is ready for review but has not been merged. No app runtime was started and no campaign, position, journal or kill-switch state was modified.
 - Safety invariant: daily trade limit remains 3, persistent kill switch remains ON, and real-money routing remains disabled/read-only.
 - Next engineering priority: add transparent brokerage/transaction-charge estimates and net-P&L reporting, preserving the existing gross-P&L and estimated-fill disclosures. Validate fee assumptions against documented broker schedules before treating estimates as final.
+
+
+## 2026-12-02 — INDmoney brokerage charge estimates and net P&L (PR pending)
+
+- Added app/fees.py with an explicit INDmoney NSE index-options charge model, reviewed against the official pricing page on 2026-12-02: https://www.indmoney.com/pricing
+- Model rates: ₹20 per executed order; options STT 0.15% on sell premium; NSE options transaction charge 0.03553% on buy + sell premium turnover; SEBI 0.0001% on turnover; IPFT 0.0000001% on turnover; stamp duty 0.003% on buy premium; GST 18% on brokerage, exchange transaction and SEBI charges, following the published GST scope.
+- Normal completed trade assumes one BUY and one SELL executed order. Exit-order count is persisted and increments per successfully filled exit order; partial fills within one order do not multiply brokerage. Broker auto-square-off fees and DP charges are excluded for this NIFTY index-options model.
+- Closed TradeRecord now stores gross P&L, a detailed charge estimate and estimated net P&L. Session-state serialization remains backward-compatible: legacy trades without fee fields remain gross-only and are not retroactively repriced using today's tariff.
+- Daily JSON report includes gross P&L, estimated charges, estimated net P&L and coverage count. It withholds a daily net total when any closed ledger trade lacks a fee estimate. Terminal displays gross, estimated charges and net estimate separately.
+- A trade_cost_estimate audit event records the model version, breakdown and estimate status after a completed trade. Per-fill gross audit events remain unchanged.
+- Charge estimates are not broker-confirmed contract-note values. Actual charges can differ due to contract-note rounding, executed-order count, tariff changes or broker auto-square-off. Reconcile with INDmoney contract notes.
+- The fee calculator does not change strategy formulas, entry/exit rules, kill switch, daily risk-budget accounting, learning labels or order routing. Existing risk and learner P&L continue to use recorded gross P&L; this PR is reporting/accounting only.
+- Regression tests cover published rate calculations, invalid inputs, multiple exit orders, ledger compatibility and daily report completeness. CI/local validation pending on PR head.
+- PAPER-only invariant unchanged: kill switch remains ON, daily trade limit remains 3, real-money routing remains disabled/read-only. Do not start the app or modify campaign state as part of fee-model validation.
