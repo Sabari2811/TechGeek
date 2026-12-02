@@ -120,7 +120,7 @@ class SignalAudit:
             return "SIGNAL_READY"
         if self.total_options == 0:
             return "NO_OPTION_CONTRACTS"
-        if self.phase not in {"EARLY_CONFIRMATION", "BREAKOUT"}:
+        if self.phase not in {"EARLY_CONFIRMATION", "BREAKOUT", "BULLISH_TREND", "BEARISH_TREND", "BULLISH_BREAKOUT", "BEARISH_BREAKDOWN"}:
             return "MARKET_PHASE"
         if self.rejected:
             return max(self.rejected.items(), key=lambda item: item[1])[0]
