@@ -111,9 +111,14 @@ def replay_position_quotes(path: str | Path) -> list[PositionReplay]:
             result.last_quote_at = stamp
             if result.exit_reason != "OPEN_AT_END_OF_CAPTURE":
                 continue
-            if not entry or not stop or not target or quantity <= 0:
+            # position_quote carries the current one-way ATR trail. Accept only
+            # non-decreasing stop updates; a later event may never widen risk.
+            event_stop = _finite_positive(payload.get("stop_price"))
+            if event_stop is not None and event_stop >= result.stop_price:
+                result.stop_price = event_stop
+            if not entry or not result.stop_price or not target or quantity <= 0:
                 continue
-            if ltp <= stop:
+            if ltp <= result.stop_price:
                 result.exit_reason = "STOP_TRIGGER_OBSERVED"
                 result.exit_price = bid
                 result.pnl_is_realized = False
