@@ -320,6 +320,37 @@ async def run():
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
+            # Refresh the NIFTY regime before monitoring an open position as
+            # well as before selecting a new one. A confirmed opposite regime
+            # can close the position; neutral/uncertain regimes never force an exit.
+            now_ist = datetime.now(IST)
+            if (regime_result is None or
+                    time.monotonic() - last_regime_fetch >= CONFIG.regime_refresh_seconds):
+                session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
+                try:
+                    regime_payload = await client.historical_candles(
+                        "5minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
+                        int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
+                    )
+                    nifty_bars = parse_candles(
+                        regime_payload, CONFIG.nifty_underlying_id, now_ist, segment="NSE"
+                    )
+                    regime_result = classify_market_regime(nifty_bars)
+                    regime_result["candle_count_5m"] = len(nifty_bars)
+                except Exception as regime_exc:
+                    regime_result = {
+                        "regime": "DATA_UNAVAILABLE", "direction": "NEUTRAL",
+                        "confidence": 0.0, "entry_allowed": False,
+                        "reason": f"historical NIFTY candles unavailable: {type(regime_exc).__name__}",
+                    }
+                last_regime_fetch = time.monotonic()
+                record_audit_event("market_regime", {
+                    "timestamp_ist": now_ist.isoformat(),
+                    "underlying": "NIFTY",
+                    "timeframes": ["5minute", "15minute_aggregated"],
+                    **regime_result,
+                })
+
             if execution.position:
                 p = execution.position
                 q = state.get_option(p.signal.strike, p.signal.option_type)
@@ -368,6 +399,41 @@ async def run():
                     live_ltp = p.current_price
                     exit_price_basis = "BID" if p.quote_bid > 0 else "LTP_ESTIMATE"
                     exit_price = p.quote_bid if p.quote_bid > 0 else live_ltp
+
+                    if (regime_result
+                            and regime_result.get("entry_allowed") is True
+                            and not option_direction_matches(p.signal.option_type, regime_result)):
+                        record_audit_event("position_regime_reversal", {
+                            "security_id": p.signal.security_id,
+                            "symbol": p.signal.symbol,
+                            "option_type": p.signal.option_type,
+                            "regime": regime_result,
+                            "exit_price_basis": exit_price_basis,
+                            "exit_price": exit_price,
+                            "reason": "confirmed NIFTY regime moved against the open option direction",
+                        })
+                        closed = await execution.exit(exit_price, "REGIME REVERSAL", price_basis=exit_price_basis)
+                        if closed is None:
+                            Terminal.waiting(
+                                state.spot,
+                                f"Partial regime-reversal exit fill; {execution.position.quantity} units remain open.",
+                            )
+                            await asyncio.sleep(CONFIG.poll_seconds)
+                            continue
+                        risk.record_trade(closed.realized_pnl)
+                        learning.record(
+                            p.signal, closed.realized_pnl,
+                            outcome_id=f"{p.signal.security_id}:{p.opened_at.isoformat()}",
+                        )
+                        save_today(state.spot_history, today, execution.closed_trades)
+                        Terminal.set_trade_state(
+                            execution.position, execution.closed_trades,
+                            len(execution.closed_trades) + (1 if execution.position else 0),
+                        )
+                        Terminal.closed(closed, state.spot, execution.closed_trades, risk.state.trades_today)
+                        await asyncio.sleep(1)
+                        continue
+
                     position_key = f"{p.signal.security_id}:{p.opened_at.isoformat()}"
                     estimate_event, last_exit_estimate_key = _exit_price_estimate_transition(
                         position_key, p.quote_bid, last_exit_estimate_key
