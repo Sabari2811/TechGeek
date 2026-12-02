@@ -225,6 +225,9 @@ async def run():
     regime_result = None
     last_option_atr_fetch = 0.0
     option_atr_cache = {}
+    last_position_atr_fetch = 0.0
+    position_atr_result = None
+    position_atr_security_id = ""
 
     try:
         while True:
@@ -243,6 +246,9 @@ async def run():
                 last_regime_fetch = 0.0
                 last_option_atr_fetch = 0.0
                 option_atr_cache.clear()
+                last_position_atr_fetch = 0.0
+                position_atr_result = None
+                position_atr_security_id = ""
                 execution.closed_trades.clear()
                 save_today([], today, execution.closed_trades)
             learning.learn_if_new_day()
@@ -351,6 +357,30 @@ async def run():
                     **regime_result,
                 })
 
+            if (execution.position
+                    and execution.position.signal.stop_model == "OPTION_PREMIUM_ATR"):
+                held_security_id = execution.position.signal.security_id
+                if (position_atr_security_id != held_security_id
+                        or time.monotonic() - last_position_atr_fetch >= CONFIG.option_atr_refresh_seconds):
+                    session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
+                    try:
+                        held_payload = await client.historical_candles(
+                            "5minute", [f"NFO_{held_security_id}"],
+                            int(session_open.timestamp() * 1000),
+                            int(datetime.now(IST).timestamp() * 1000),
+                        )
+                        position_atr_result = atr_from_payload(
+                            held_payload, held_security_id, datetime.now(IST),
+                            period=CONFIG.option_atr_period, segment="NFO",
+                        )
+                    except Exception as held_atr_exc:
+                        position_atr_result = AtrResult(
+                            False, period=CONFIG.option_atr_period,
+                            reason=f"position ATR refresh unavailable: {type(held_atr_exc).__name__}",
+                        )
+                    position_atr_security_id = held_security_id
+                    last_position_atr_fetch = time.monotonic()
+
             if execution.position:
                 p = execution.position
                 q = state.get_option(p.signal.strike, p.signal.option_type)
@@ -399,6 +429,38 @@ async def run():
                     live_ltp = p.current_price
                     exit_price_basis = "BID" if p.quote_bid > 0 else "LTP_ESTIMATE"
                     exit_price = p.quote_bid if p.quote_bid > 0 else live_ltp
+
+                    # Maintain a one-way ATR trail on the selected option premium.
+                    # The original stop can only rise, never widen; target remains
+                    # the fixed 1.8R level calculated at entry.
+                    if p.signal.stop_model == "OPTION_PREMIUM_ATR":
+                        prior_high_water = p.high_water_mark
+                        p.high_water_mark = max(p.high_water_mark, live_ltp)
+                        if p.high_water_mark > prior_high_water:
+                            save_open_position(p, today)
+                        if position_atr_result and position_atr_result.ready:
+                            p.current_atr = position_atr_result.atr
+                            trail_candidate = (
+                                p.high_water_mark
+                                - CONFIG.option_atr_multiplier * p.current_atr
+                            )
+                            trail_candidate = min(trail_candidate, p.signal.target - 0.01)
+                            if trail_candidate > p.signal.stop:
+                                previous_stop = p.signal.stop
+                                p.signal.stop = round(trail_candidate, 2)
+                                save_open_position(p, today)
+                                record_audit_event("atr_trailing_stop_raised", {
+                                    "security_id": p.signal.security_id,
+                                    "symbol": p.signal.symbol,
+                                    "previous_stop": previous_stop,
+                                    "new_stop": p.signal.stop,
+                                    "high_water_mark": p.high_water_mark,
+                                    "current_option_atr": p.current_atr,
+                                    "atr_period": CONFIG.option_atr_period,
+                                    "atr_interval": "5minute",
+                                    "target_price_unchanged": p.signal.target,
+                                    "reason": "one-way premium ATR trail; stop never widened",
+                                })
 
                     if (regime_result
                             and regime_result.get("entry_allowed") is True
