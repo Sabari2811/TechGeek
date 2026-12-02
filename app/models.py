@@ -139,6 +139,11 @@ class TradeSignal:
     score_components: Dict[str, float] = field(default_factory=dict)
     market_phase: str = "UNKNOWN"
     direction_bias: str = "NEUTRAL"
+    stop_model: str = "LEGACY"
+    atr_value: float = 0.0
+    atr_period: int = 0
+    atr_interval: str = ""
+    reward_risk: float = 1.8
 
 
 @dataclass
