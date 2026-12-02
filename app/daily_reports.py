@@ -37,7 +37,13 @@ def _trade_dict(trade):
         "quantity": trade.quantity, "opened_at": trade.opened_at.isoformat(),
         "closed_at": trade.closed_at.isoformat(), "gross_or_recorded_pnl": trade.pnl,
         "exit_reason": trade.exit_reason,
-        "pnl_quality": "SESSION_LEDGER_RECORDED; fees/net charges not independently verified",
+        "gross_pnl": trade.pnl,
+        "charges_estimate": trade.charges_estimate,
+        "estimated_charges": ((trade.charges_estimate or {}).get("total_estimated_charges")),
+        "net_pnl_estimate": trade.net_pnl_estimate,
+        "pnl_quality": ("GROSS_RECORDED_PLUS_INDmoney_CHARGE_ESTIMATE"
+                        if trade.charges_estimate and trade.net_pnl_estimate is not None
+                        else "GROSS_RECORDED; CHARGE_ESTIMATE_UNAVAILABLE"),
     }
 
 
