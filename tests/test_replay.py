@@ -32,7 +32,9 @@ def test_replay_passes_snapshot_timestamp_to_quant_engine(monkeypatch):
         captured["as_of"] = as_of
         return None
 
-    monkeypatch.setattr(replay.QuantEngine, "best_signal", fake_best_signal)
+    monkeypatch.setattr(
+        replay.QuantEngine, "best_signal", staticmethod(fake_best_signal)
+    )
     replay.replay_file("unused.jsonl")
 
     assert captured["as_of"] == snapshot_time
