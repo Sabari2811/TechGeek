@@ -34,7 +34,8 @@ def _as_ist(value: datetime) -> datetime:
     return value.replace(tzinfo=IST) if value.tzinfo is None else value.astimezone(IST)
 
 def parse_candles(payload: dict, security_id: str, as_of: datetime,
-                  segment: str = "NFO", interval_seconds: int = BAR_SECONDS) -> list[Candle]:
+                  segment: str = "NFO", interval_seconds: int = BAR_SECONDS,
+                  require_volume: bool = False) -> list[Candle]:
     """Parse provider candles; ts is epoch seconds and denotes candle open time."""
     if not isinstance(payload, dict) or payload.get("success") is not True:
         raise ValueError("historical candle response did not report success=true")
@@ -62,6 +63,8 @@ def parse_candles(payload: dict, security_id: str, as_of: datetime,
         if not all(math.isfinite(v) for v in values):
             continue
         if min(o, h, low, close) <= 0 or volume < 0:
+            continue
+        if require_volume and volume <= 0:
             continue
         if h < max(o, low, close) or low > min(o, h, close):
             continue
@@ -117,5 +120,9 @@ def calculate_atr(candles: list[Candle], period: int = ATR_PERIOD) -> AtrResult:
                      run[-1].timestamp + timedelta(seconds=BAR_SECONDS), "ready")
 
 def atr_from_payload(payload: dict, security_id: str, as_of: datetime,
-                     period: int = ATR_PERIOD, segment: str = "NFO") -> AtrResult:
-    return calculate_atr(parse_candles(payload, security_id, as_of, segment=segment), period)
+                     period: int = ATR_PERIOD, segment: str = "NFO",
+                     require_volume: bool = False) -> AtrResult:
+    return calculate_atr(
+        parse_candles(payload, security_id, as_of, segment=segment, require_volume=require_volume),
+        period,
+    )
