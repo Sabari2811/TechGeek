@@ -97,6 +97,11 @@ def replay_position_quotes(path: str | Path) -> list[PositionReplay]:
         )
         for event in rows:
             payload = event["payload"]
+            if payload.get("quote_stale") is True:
+                result.data_warnings.append(
+                    f"line {event.get('_line_number')}: stale quote ignored"
+                )
+                continue
             ltp = _finite_positive(payload.get("ltp"))
             bid = _finite_positive(payload.get("bid"))
             if ltp is None or bid is None:
