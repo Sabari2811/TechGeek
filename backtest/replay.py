@@ -110,6 +110,10 @@ def replay_file(path: str | Path, min_net_ev: float = 10.0) -> ReplaySummary:
             and recorded_at <= as_of_ist
         ]
         regime = classify_market_regime(available_nifty)
+        state.market_regime = regime.get("regime", "INSUFFICIENT_DATA")
+        state.market_regime_direction = regime.get("direction", "NEUTRAL")
+        state.market_regime_confidence = float(regime.get("confidence", 0.0) or 0.0)
+        state.market_regime_entry_allowed = regime.get("entry_allowed") is True
         audit = SignalAudit()
         # Use the captured snapshot time for every valuation, Greek, probability
         # horizon and quote-age calculation. Missing timestamps fall back to the
