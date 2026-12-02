@@ -650,38 +650,6 @@ async def run():
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
-            # Use completed provider 5m candles for a strict 15m/5m NIFTY regime gate.
-            now_ist = datetime.now(IST)
-            if (regime_result is None or
-                    time.monotonic() - last_regime_fetch >= CONFIG.regime_refresh_seconds):
-                session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
-                try:
-                    regime_payload = await client.historical_candles(
-                        "5minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
-                        int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
-                    )
-                    nifty_bars = parse_candles(
-                        regime_payload, CONFIG.nifty_underlying_id, now_ist, segment="NSE"
-                    )
-                    regime_result = classify_market_regime(nifty_bars)
-                    regime_result["candle_count_5m"] = len(nifty_bars)
-                except Exception as regime_exc:
-                    regime_result = {
-                        "regime": "DATA_UNAVAILABLE", "direction": "NEUTRAL",
-                        "confidence": 0.0, "entry_allowed": False,
-                        "reason": f"historical NIFTY candles unavailable: {type(regime_exc).__name__}",
-                    }
-                state.market_regime = regime_result.get("regime", "DATA_UNAVAILABLE")
-                state.market_regime_direction = regime_result.get("direction", "NEUTRAL")
-                state.market_regime_confidence = float(regime_result.get("confidence", 0.0) or 0.0)
-                state.market_regime_entry_allowed = regime_result.get("entry_allowed") is True
-                last_regime_fetch = time.monotonic()
-                record_audit_event("market_regime", {
-                    "timestamp_ist": now_ist.isoformat(),
-                    "underlying": "NIFTY",
-                    "timeframes": ["5minute", "15minute_aggregated"],
-                    **regime_result,
-                })
             if not regime_result or regime_result.get("entry_allowed") is not True:
                 Terminal.waiting(
                     state.spot,
