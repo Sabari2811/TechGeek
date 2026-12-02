@@ -442,3 +442,17 @@ No live order routing was enabled or used during these changes.
 - No current implementation was found for swing-high/low liquidity pools, equal-high/equal-low clusters, stop-run/reclaim detection, gamma walls, max pain, or strike-level OI walls. Hidden stop orders are not directly observable in public market depth; any future zones must be labelled as inferred liquidity concentrations, not exact resting stop inventory.
 - Do not add overlapping indicators yet. First expose and validate existing sweep/absorption diagnostics in post-market reports, then decide whether a dedicated liquidity-pool detector is justified by evidence.
 - No strategy logic, risk settings, or trade state was changed as part of this review.
+
+
+## 2026-12-02 — Intraday option-premium ATR and multi-timeframe regime engine (implementation branch; validation pending)
+
+- Added the INDstocks historical OHLCV client for the documented `/market/historical/{interval}` endpoint. Requests use `scrip-codes` (maximum five per call), millisecond request timestamps, and validate the provider's `success=true` response.
+- Added strict completed-candle parsing for current-session 5-minute bars. Incomplete candles, malformed OHLC, duplicate timestamps and bars outside the 09:15–15:30 IST session are excluded.
+- Added 14-period Wilder ATR on each selected option contract's own 5-minute premium candles. The calculation requires at least 14 consecutive completed bars; gaps restart the valid run and insufficient history blocks candidate selection. No NIFTY spot ATR or point-sampled quote substitute is used.
+- The full 16-contract option universe is warmed in provider-compliant batches of five, cached for 60 seconds, and passed into mathematical candidate evaluation. Stop distance is 1.5 × selected-contract ATR; target is fixed at 1.8R from the executable ask. Candidate EV and risk sizing use these ATR-derived levels.
+- Initial stop and target are fixed at entry for deterministic risk accounting. A later ATR increase cannot widen the initial stop. The current implementation does not yet add a trailing-stop policy.
+- Added NIFTY 15-minute structure (aggregated only from three complete, contiguous 5-minute bars) plus 5-minute momentum classification. Only confirmed bullish trend/breakout permits CE entries; only confirmed bearish trend/breakdown permits PE entries. Accumulation, distribution, divergence, range, transition, gaps and unavailable data are non-entry states.
+- Added execution-boundary checks for ATR model integrity and persisted ATR metadata with open PAPER position state.
+- Exposed market-regime, ATR and existing order-book sweep/absorption/liquidity diagnostics in audit evidence and daily reports. Existing sweep score remains a quote-depletion/repricing proxy; it is not proof of hidden stop orders. No separate stop-cluster/gamma/OI-wall detector was added.
+- Added unit coverage for Wilder ATR, candle completeness, gap handling, 15-minute aggregation, bullish/bearish regime alignment and ATR stop/target arithmetic.
+- This branch is based on PR #46 head `a63bce7b04c2162de8a800944fa532939214f163`; PR #46 remains a prerequisite. Run CI and local Windows tests before any merge. No app startup, live broker routing, deployment, merge or persistent trading-state changes were performed.
