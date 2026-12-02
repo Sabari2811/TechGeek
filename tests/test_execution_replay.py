@@ -149,3 +149,27 @@ def test_reconcile_labels_paper_events_as_simulated(tmp_path):
 
     result = reconcile_recorded_fills(audit)[0]
     assert result["classification"] == "PAPER_SIMULATED_FILL"
+
+
+def test_replay_applies_one_way_atr_trailing_stop_updates(tmp_path):
+    audit = tmp_path / "audit.jsonl"
+    common = {
+        "security_id": "42", "symbol": "NIFTY26OCT25000CE",
+        "opened_at": "2026-10-22T10:00:00+05:30",
+        "quantity": 65, "entry_price": 100, "stop_price": 90, "target_price": 118,
+    }
+    rows = [
+        _event("2026-10-22T10:00:01+05:30", "position_quote",
+               {**common, "ltp": 110, "bid": 109.5}),
+        _event("2026-10-22T10:05:01+05:30", "position_quote",
+               {**common, "stop_price": 105, "ltp": 104, "bid": 103.5}),
+        _event("2026-10-22T10:05:02+05:30", "position_quote",
+               {**common, "stop_price": 102, "ltp": 101, "bid": 100.5}),
+    ]
+    audit.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+
+    result = replay_position_quotes(audit)[0]
+
+    assert result.exit_reason == "STOP_TRIGGER_OBSERVED"
+    assert result.stop_price == 105
+    assert result.exit_price == 103.5
