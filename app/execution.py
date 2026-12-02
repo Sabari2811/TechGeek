@@ -300,6 +300,7 @@ class ExecutionEngine:
         # Track each confirmed fill separately. If only part of the position
         # exits, keep the remaining quantity open and do not record a closed
         # trade or train the learner on a partial outcome.
+        p.exit_order_count += 1
         p.exit_filled_quantity += traded_qty
         p.exit_proceeds += fill_price * traded_qty
         p.quantity -= traded_qty
@@ -374,7 +375,18 @@ class ExecutionEngine:
 
         p.exit_price = p.exit_proceeds / p.exit_filled_quantity
         closed = p
-        self.closed_trades.append(TradeRecord.from_position(closed))
+        trade_record = TradeRecord.from_position(closed)
+        self.closed_trades.append(trade_record)
+        record_audit_event("trade_cost_estimate", {
+            "symbol": trade_record.symbol,
+            "quantity": trade_record.quantity,
+            "gross_pnl": trade_record.pnl,
+            "broker": (trade_record.charges_estimate or {}).get("broker"),
+            "charges_estimate": trade_record.charges_estimate,
+            "net_pnl_estimate": trade_record.net_pnl_estimate,
+            "pnl_quality": "ESTIMATE; reconcile with broker contract note",
+            "position_opened_at": closed.opened_at.isoformat(),
+        })
         self.position = None
         if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
             try:

@@ -158,6 +158,7 @@ class Position:
     initial_quantity: int = 0
     exit_filled_quantity: int = 0
     exit_proceeds: float = 0.0
+    exit_order_count: int = 0
 
     def __post_init__(self) -> None:
         if self.initial_quantity <= 0:
@@ -191,10 +192,18 @@ class TradeRecord:
     closed_at: datetime
     pnl: float
     exit_reason: str
+    charges_estimate: dict | None = None
+    net_pnl_estimate: float | None = None
 
     @classmethod
     def from_position(cls, position: Position, closed_at: datetime | None = None) -> "TradeRecord":
         closed_at = closed_at or datetime.now()
+        from .fees import estimate_nse_option_charges
+        charges = estimate_nse_option_charges(
+            position.entry_price, position.exit_price,
+            position.initial_quantity or position.quantity,
+            buy_orders=1, sell_orders=max(1, position.exit_order_count),
+        )
         return cls(
             symbol=position.signal.symbol,
             option_type=position.signal.option_type,
@@ -207,4 +216,6 @@ class TradeRecord:
             closed_at=closed_at,
             pnl=position.realized_pnl,
             exit_reason=position.exit_reason,
+            charges_estimate=charges,
+            net_pnl_estimate=charges["net_pnl_estimate"],
         )

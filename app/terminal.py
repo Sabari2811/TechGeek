@@ -37,9 +37,15 @@ class Terminal:
         active = Terminal._active_trade
         closed = Terminal._closed_trades
         realized = sum(t.pnl for t in closed)
+        estimated = [t for t in closed if t.net_pnl_estimate is not None and t.charges_estimate]
+        charges = sum(float(t.charges_estimate["total_estimated_charges"]) for t in estimated)
+        net = sum(float(t.net_pnl_estimate) for t in estimated) if len(estimated) == len(closed) and closed else None
         print("\nTRADES TODAY")
         print(f"  Taken {Terminal._total_trades} | Closed {len(closed)} | Open {1 if active else 0}")
-        print(f"  P&L ₹{realized + (active.unrealized_pnl if active else 0.0):,.2f}")
+        print(f"  Gross P&L ₹{realized + (active.unrealized_pnl if active else 0.0):,.2f}")
+        if closed:
+            print(f"  Estimated charges ₹{charges:,.2f} | Net P&L estimate " +
+                  (f"₹{net:,.2f}" if net is not None else "INCOMPLETE"))
         if active:
             s = active.signal
             print("\nCURRENT TRADE")
@@ -49,8 +55,12 @@ class Terminal:
             print("\nCLOSED TRADES")
             for i, t in enumerate(closed, 1):
                 result = "PROFIT" if t.pnl >= 0 else "LOSS"
+                charge = (t.charges_estimate or {}).get("total_estimated_charges")
+                net_value = t.net_pnl_estimate
+                charge_text = f"₹{charge:,.2f}" if charge is not None else "n/a"
+                net_text = f"₹{net_value:,.2f}" if net_value is not None else "n/a"
                 print(f"  #{i} {t.symbol} | Entry ₹{t.entry_price:,.2f} | Exit ₹{t.exit_price:,.2f} | "
-                      f"SL ₹{t.stop_price:,.2f} | {result} ₹{t.pnl:,.2f} | {t.exit_reason}")
+                      f"Gross {result} ₹{t.pnl:,.2f} | Charges {charge_text} | Net est. {net_text} | {t.exit_reason}")
 
     @staticmethod
     def clear():
@@ -192,7 +202,17 @@ class Terminal:
         print("\nLIVE TRADE")
         print(f"  Entry       ₹{position.entry_price:,.2f}")
         print(f"  Exit        ₹{position.exit_price:,.2f}")
-        print(f"  P&L         {Terminal._paint(f'₹{pnl:,.2f}', pnl_color)}")
+        print(f"  Gross P&L   {Terminal._paint(f'₹{pnl:,.2f}', pnl_color)}")
+        from .fees import estimate_nse_option_charges
+        charges = estimate_nse_option_charges(
+            position.entry_price, position.exit_price,
+            position.initial_quantity or position.quantity,
+            sell_orders=max(1, position.exit_order_count),
+        )
+        net_value = charges["net_pnl_estimate"]
+        net_color = GREEN if net_value >= 0 else RED
+        print(f"  Charges est. ₹{charges['total_estimated_charges']:,.2f}")
+        print(f"  Net P&L est. {Terminal._paint(f'₹{net_value:,.2f}', net_color)}")
         print(f"  Reason      {position.exit_reason}")
         print(f"  Status      {Terminal._paint('✓ CLOSED', GREEN if pnl >= 0 else RED)}")
         print("\nCHECKLIST")

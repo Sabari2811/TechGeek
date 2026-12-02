@@ -37,7 +37,13 @@ def _trade_dict(trade):
         "quantity": trade.quantity, "opened_at": trade.opened_at.isoformat(),
         "closed_at": trade.closed_at.isoformat(), "gross_or_recorded_pnl": trade.pnl,
         "exit_reason": trade.exit_reason,
-        "pnl_quality": "SESSION_LEDGER_RECORDED; fees/net charges not independently verified",
+        "gross_pnl": trade.pnl,
+        "charges_estimate": trade.charges_estimate,
+        "estimated_charges": ((trade.charges_estimate or {}).get("total_estimated_charges")),
+        "net_pnl_estimate": trade.net_pnl_estimate,
+        "pnl_quality": ("GROSS_RECORDED_PLUS_INDmoney_CHARGE_ESTIMATE"
+                        if trade.charges_estimate and trade.net_pnl_estimate is not None
+                        else "GROSS_RECORDED; CHARGE_ESTIMATE_UNAVAILABLE"),
     }
 
 
@@ -49,6 +55,12 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
     trades = [_trade_dict(t) for t in load_today_trades(day)]
     fills = reconcile_recorded_fills(audit_path) if audit_path.exists() else []
     realized = round(sum(float(t["gross_or_recorded_pnl"]) for t in trades), 2)
+    estimated_trades = [t for t in trades if t.get("estimated_charges") is not None and t.get("net_pnl_estimate") is not None]
+    total_estimated_charges = round(sum(float(t["estimated_charges"]) for t in estimated_trades), 2)
+    net_pnl_estimate = (
+        round(sum(float(t["net_pnl_estimate"]) for t in estimated_trades), 2)
+        if len(estimated_trades) == len(trades) and trades else None
+    )
 
     accepted = [
         e for e in events
@@ -83,7 +95,9 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
         warnings.append("At least one recorded entry is not fully reconciled with recorded exit fills.")
     if quote_mismatches:
         warnings.append(f"{quote_mismatches} chain/depth quote consistency check(s) failed.")
-    warnings.append("Session-ledger P&L is recorded application P&L; fees, taxes and broker statements are not independently verified.")
+    if len(estimated_trades) != len(trades):
+        warnings.append("Some ledger trades have no charge estimate (for example, legacy records); daily net P&L is withheld rather than mixing incomplete coverage.")
+    warnings.append("INDmoney charges and net P&L are estimates from the published NSE options tariff; reconcile every trade against the broker contract note.")
 
     report = {
         "report_type": "quantnifty_daily_trade_intelligence",
@@ -108,6 +122,11 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
             "microstructure_checks": len(micro),
             "option_chain_snapshots": len(chain_records),
             "recorded_session_ledger_pnl": realized,
+            "gross_pnl": realized,
+            "charge_estimate_coverage_trades": len(estimated_trades),
+            "total_estimated_charges": total_estimated_charges if estimated_trades else None,
+            "net_pnl_estimate": net_pnl_estimate,
+            "net_pnl_estimate_status": "ESTIMATE" if net_pnl_estimate is not None else "INCOMPLETE_OR_NO_CLOSED_TRADES",
             "audit_event_counts": dict(event_counts),
         },
         "trades": trades,
@@ -144,7 +163,9 @@ def write_daily_report(day: date) -> dict:
         f"# QuantNifty Daily Trade Report — {day.isoformat()}",
         "",
         f"- Closed ledger trades: {report['summary']['closed_session_ledger_trades']}",
-        f"- Recorded session P&L: ₹{report['summary']['recorded_session_ledger_pnl']:,.2f}",
+        f"- Gross P&L: ₹{report['summary']['gross_pnl']:,.2f}",
+        f"- Estimated charges: ₹{report['summary']['total_estimated_charges']:,.2f}" if report['summary']['total_estimated_charges'] is not None else "- Estimated charges: incomplete",
+        f"- Net P&L estimate: ₹{report['summary']['net_pnl_estimate']:,.2f}" if report['summary']['net_pnl_estimate'] is not None else "- Net P&L estimate: unavailable",
         f"- Accepted execution/monitoring events: {report['summary']['accepted_execution_or_monitoring_candidates']}",
         f"- Candidates evaluated: {report['summary']['candidates_evaluated']}",
         f"- Rejection/block events: {report['summary']['signal_rejection_and_candidate_block_events']}",
@@ -157,7 +178,7 @@ def write_daily_report(day: date) -> dict:
         for i, t in enumerate(report["trades"], 1):
             analysis.append(
                 f"{i}. {t['symbol']} — entry ₹{t['entry_price']:.2f}, exit ₹{t['exit_price']:.2f}, "
-                f"qty {t['quantity']}, P&L ₹{t['gross_or_recorded_pnl']:.2f}; {t['exit_reason']}."
+                f"qty {t['quantity']}, gross ₹{t['gross_pnl']:.2f}, charges {t['estimated_charges'] if t['estimated_charges'] is not None else 'n/a'}, net estimate {t['net_pnl_estimate'] if t['net_pnl_estimate'] is not None else 'n/a'}; {t['exit_reason']}."
             )
     else:
         analysis.append("No closed trades found in the session ledger.")
