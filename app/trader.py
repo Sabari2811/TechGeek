@@ -12,8 +12,8 @@ from .market import IndstocksClient, load_chain_into_state, extract_market_depth
 from .strike_selection import select_strategy_option_chain
 from .math_engine import QuantEngine
 from .microstructure import MicrostructureEngine, MicrostructureState
-from .risk import RiskManager, calculate_atr_stop_target, cap_quantity_to_lots, daily_risk_check
-from .option_atr import atr_from_payload, parse_candles
+from .risk import RiskManager, cap_quantity_to_lots, daily_risk_check
+from .option_atr import AtrResult, atr_from_payload, parse_candles
 from .regime import classify_market_regime, option_direction_matches
 from .execution import ExecutionEngine
 from .learning import IncrementalLearner
@@ -223,6 +223,7 @@ async def run():
     last_exit_estimate_key = None
     last_regime_fetch = 0.0
     regime_result = None
+    last_option_atr_fetch = 0.0
     option_atr_cache = {}
 
     try:
@@ -238,6 +239,10 @@ async def run():
                 state.spot = 0.0
                 state.timestamp = None
                 expiry = None
+                regime_result = None
+                last_regime_fetch = 0.0
+                last_option_atr_fetch = 0.0
+                option_atr_cache.clear()
                 execution.closed_trades.clear()
                 save_today([], today, execution.closed_trades)
             learning.learn_if_new_day()
@@ -509,6 +514,68 @@ async def run():
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
+            # Warm the 5-minute ATR for the complete 16-contract strategy
+            # universe in batches of at most five (provider API limit). This
+            # ensures candidate ranking and EV use each contract's own premium ATR.
+            monotonic_now = time.monotonic()
+            option_quotes = list(state.options.values())
+            refresh_option_atr = (
+                monotonic_now - last_option_atr_fetch >= CONFIG.option_atr_refresh_seconds
+                or any(q.security_id and q.security_id not in option_atr_cache for q in option_quotes)
+            )
+            if refresh_option_atr:
+                session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
+                end_ms = int(datetime.now(IST).timestamp() * 1000)
+                codes = list(dict.fromkeys(q.security_id for q in option_quotes if q.security_id))
+                for offset in range(0, len(codes), 5):
+                    batch_ids = codes[offset:offset + 5]
+                    try:
+                        option_payload = await client.historical_candles(
+                            "5minute", [f"NFO_{sid}" for sid in batch_ids],
+                            int(session_open.timestamp() * 1000), end_ms,
+                        )
+                        for sid in batch_ids:
+                            result = atr_from_payload(
+                                option_payload, sid, datetime.now(IST),
+                                period=CONFIG.option_atr_period, segment="NFO",
+                            )
+                            option_atr_cache[sid] = {
+                                "fetched_at": time.monotonic(), "result": result,
+                            }
+                    except Exception as atr_feed_exc:
+                        for sid in batch_ids:
+                            option_atr_cache[sid] = {
+                                "fetched_at": time.monotonic(),
+                                "result": AtrResult(
+                                    False, period=CONFIG.option_atr_period,
+                                    reason=f"historical option candles unavailable: {type(atr_feed_exc).__name__}",
+                                ),
+                            }
+                last_option_atr_fetch = time.monotonic()
+
+            atr_ready_count = 0
+            for option_quote in option_quotes:
+                cached = option_atr_cache.get(option_quote.security_id)
+                result = cached["result"] if cached else AtrResult(
+                    False, period=CONFIG.option_atr_period, reason="option ATR cache missing"
+                )
+                option_quote.atr_5m = result.atr
+                option_quote.atr_ready = result.ready
+                option_quote.atr_reason = result.reason
+                option_quote.atr_bars_used = result.bars_used
+                option_quote.atr_last_candle_close = result.last_candle_close
+                if result.ready:
+                    atr_ready_count += 1
+            record_audit_event("option_atr_universe", {
+                "timestamp_ist": datetime.now(IST).isoformat(),
+                "contracts": len(option_quotes),
+                "atr_ready_contracts": atr_ready_count,
+                "atr_period": CONFIG.option_atr_period,
+                "atr_interval": "5minute",
+                "atr_multiplier": CONFIG.option_atr_multiplier,
+                "reward_risk": CONFIG.reward_risk,
+            })
+
             audit = SignalAudit()
             signal = QuantEngine.best_signal(state, CONFIG.min_net_ev, learner=learning, audit=audit)
             for candidate in audit.candidate_events:
@@ -604,108 +671,42 @@ async def run():
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
-            # ATR is calculated from this exact option contract's official 5m
-            # OHLC candles, never from NIFTY spot or isolated quote snapshots.
-            atr_cached = option_atr_cache.get(q.security_id)
-            if (atr_cached is None or
-                    time.monotonic() - atr_cached["fetched_at"] >= CONFIG.option_atr_refresh_seconds):
-                session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
-                try:
-                    option_payload = await client.historical_candles(
-                        "5minute", [f"NFO_{q.security_id}"],
-                        int(session_open.timestamp() * 1000),
-                        int(datetime.now(IST).timestamp() * 1000),
-                    )
-                    atr_result = atr_from_payload(
-                        option_payload, q.security_id, datetime.now(IST),
-                        period=CONFIG.option_atr_period, segment="NFO",
-                    )
-                except Exception as atr_exc:
-                    from .option_atr import AtrResult
-                    atr_result = AtrResult(
-                        False, period=CONFIG.option_atr_period,
-                        reason=f"historical option candles unavailable: {type(atr_exc).__name__}",
-                    )
-                atr_cached = {"fetched_at": time.monotonic(), "result": atr_result}
-                option_atr_cache[q.security_id] = atr_cached
-            atr_result = atr_cached["result"]
-            if not atr_result.ready:
+            if signal.stop_model != "OPTION_PREMIUM_ATR" or not q.atr_ready:
                 record_audit_event("candidate_blocked", {
                     "symbol": signal.symbol, "security_id": q.security_id,
-                    "stage": "option_premium_atr", "reason": atr_result.reason,
-                    "atr_period": atr_result.period, "atr_interval": "5minute",
-                    "bars_used": atr_result.bars_used,
+                    "stage": "option_premium_atr",
+                    "reason": q.atr_reason or "selected option premium ATR unavailable",
+                    "atr_period": CONFIG.option_atr_period,
+                    "atr_interval": "5minute", "bars_used": q.atr_bars_used,
                 })
-                Terminal.waiting(
-                    state.spot,
-                    f"NO TRADE — selected option premium ATR is not ready: {atr_result.reason}",
-                    {"Option premium ATR": False},
-                )
+                Terminal.waiting(state.spot, "NO TRADE — selected option premium ATR is not ready.", {"Option premium ATR": False})
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
-            signal.entry = q.ask
-            try:
-                signal.stop, signal.target = calculate_atr_stop_target(
-                    signal.entry, atr_result.atr,
-                    CONFIG.option_atr_multiplier, CONFIG.reward_risk,
-                )
-            except ValueError as atr_level_exc:
-                record_audit_event("candidate_blocked", {
-                    "symbol": signal.symbol, "security_id": q.security_id,
-                    "stage": "option_premium_atr_levels", "reason": str(atr_level_exc),
-                    "entry": signal.entry, "atr": atr_result.atr,
-                })
-                Terminal.waiting(state.spot, f"Candidate rejected: invalid option ATR levels ({atr_level_exc})")
-                await asyncio.sleep(CONFIG.poll_seconds)
-                continue
-
-            signal.stop_model = "OPTION_PREMIUM_ATR"
-            signal.atr_value = atr_result.atr
-            signal.atr_period = atr_result.period
-            signal.atr_interval = "5minute"
-            signal.reward_risk = CONFIG.reward_risk
             signal.market_phase = regime_result["regime"]
             signal.direction_bias = regime_result["direction"]
-            signal.expected_value, signal.net_expected_value = QuantEngine.executable_entry_ev(
-                signal.probability, signal.entry, signal.stop, signal.target, q.spread
-            )
-            signal.checks = dict(signal.checks)
-            signal.checks["Option premium ATR"] = True
-            signal.checks["Positive net EV"] = signal.net_expected_value >= 0
             record_audit_event("option_atr_stop", {
                 "security_id": q.security_id, "symbol": q.symbol,
-                "entry_price": signal.entry, "option_atr": atr_result.atr,
-                "atr_period": atr_result.period, "atr_interval": "5minute",
+                "entry_price": signal.entry, "option_atr": q.atr_5m,
+                "atr_period": CONFIG.option_atr_period, "atr_interval": "5minute",
                 "atr_multiplier": CONFIG.option_atr_multiplier,
                 "stop_distance": signal.entry - signal.stop,
-                "stop_price": signal.stop, "reward_risk": CONFIG.reward_risk,
+                "stop_price": signal.stop, "reward_risk": signal.reward_risk,
                 "target_price": signal.target,
                 "last_completed_candle_close": (
-                    atr_result.last_candle_close.isoformat()
-                    if atr_result.last_candle_close else None
+                    q.atr_last_candle_close.isoformat()
+                    if q.atr_last_candle_close else None
                 ),
                 "market_regime": regime_result,
                 "expected_value": signal.expected_value,
                 "net_expected_value": signal.net_expected_value,
                 "target_policy": "fixed at entry at configured R multiple; no post-entry risk widening",
             })
-            if signal.net_expected_value < CONFIG.min_net_ev:
-                record_audit_event("candidate_blocked", {
-                    "symbol": signal.symbol, "security_id": q.security_id,
-                    "stage": "atr_adjusted_net_ev",
-                    "reason": "ATR-derived stop/target produces net EV below minimum",
-                    "net_expected_value": signal.net_expected_value,
-                    "minimum_net_expected_value": CONFIG.min_net_ev,
-                    "atr": atr_result.atr, "stop": signal.stop, "target": signal.target,
-                })
-                Terminal.waiting(state.spot, "Candidate rejected: ATR-adjusted net expected value is below minimum.", signal.checks)
-                await asyncio.sleep(CONFIG.poll_seconds)
-                continue
 
             depth_diag = ""
             depth_data = {}
             raw_depth = {}
+            micro = None
             try:
                 # market_depth() owns the documented REST/full-quote/WebSocket
                 # fallback chain. Do not issue a second duplicate fallback here.
@@ -798,8 +799,8 @@ async def run():
                 continue
 
             signal.entry = q.ask
-            # Stop/target were already calculated from the selected option's
-            # completed 5m premium ATR; never re-derive them from underlying spot.
+            # The mathematical engine already calculated stop/target and EV
+            # from this selected contract's completed 5-minute premium ATR.
             signal.reason += (
                 f" | regime={regime_result['regime']} | option ATR14(5m)={signal.atr_value:.2f} "
                 f"| stop={signal.stop:.2f} target={signal.target:.2f} | depth={micro_reason}"
