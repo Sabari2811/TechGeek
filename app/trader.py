@@ -394,7 +394,7 @@ async def run():
                         )
                         position_atr_result = atr_from_payload(
                             held_payload, held_security_id, datetime.now(IST),
-                            period=CONFIG.option_atr_period, segment="NFO",
+                            period=CONFIG.option_atr_period, segment="NFO", require_volume=True,
                         )
                     except Exception as held_atr_exc:
                         position_atr_result = AtrResult(
@@ -689,7 +689,7 @@ async def run():
                         for sid in batch_ids:
                             candle_as_of = datetime.now(IST)
                             option_candles = parse_candles(
-                                option_payload, sid, candle_as_of, segment="NFO"
+                                option_payload, sid, candle_as_of, segment="NFO", require_volume=True
                             )
                             last_recorded = last_recorded_option_candle.get(sid)
                             for candle in option_candles:
@@ -706,7 +706,7 @@ async def run():
                                 last_recorded_option_candle[sid] = last_recorded
                             result = atr_from_payload(
                                 option_payload, sid, candle_as_of,
-                                period=CONFIG.option_atr_period, segment="NFO",
+                                period=CONFIG.option_atr_period, segment="NFO", require_volume=True,
                             )
                             option_atr_cache[sid] = {
                                 "fetched_at": time.monotonic(), "result": result,
