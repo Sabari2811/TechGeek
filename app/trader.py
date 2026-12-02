@@ -228,6 +228,8 @@ async def run():
     last_position_atr_fetch = 0.0
     position_atr_result = None
     position_atr_security_id = ""
+    last_recorded_nifty_candle = None
+    last_recorded_option_candle = {}
 
     try:
         while True:
@@ -249,6 +251,8 @@ async def run():
                 last_position_atr_fetch = 0.0
                 position_atr_result = None
                 position_atr_security_id = ""
+                last_recorded_nifty_candle = None
+                last_recorded_option_candle.clear()
                 execution.closed_trades.clear()
                 save_today([], today, execution.closed_trades)
             learning.learn_if_new_day()
@@ -341,6 +345,17 @@ async def run():
                     nifty_bars = parse_candles(
                         regime_payload, CONFIG.nifty_underlying_id, now_ist, segment="NSE"
                     )
+                    for candle in nifty_bars:
+                        if last_recorded_nifty_candle is None or candle.timestamp > last_recorded_nifty_candle:
+                            record_audit_event("nifty_regime_candle", {
+                                "security_id": CONFIG.nifty_underlying_id,
+                                "interval": "5minute",
+                                "timestamp": candle.timestamp.isoformat(),
+                                "open": candle.open, "high": candle.high,
+                                "low": candle.low, "close": candle.close,
+                                "volume": candle.volume,
+                            })
+                            last_recorded_nifty_candle = candle.timestamp
                     regime_result = classify_market_regime(nifty_bars)
                     regime_result["candle_count_5m"] = len(nifty_bars)
                 except Exception as regime_exc:
@@ -657,6 +672,10 @@ async def run():
                 codes = list(dict.fromkeys(q.security_id for q in option_quotes if q.security_id))
                 active_ids = set(codes)
                 option_atr_cache = {sid: item for sid, item in option_atr_cache.items() if sid in active_ids}
+                last_recorded_option_candle = {
+                    sid: stamp for sid, stamp in last_recorded_option_candle.items()
+                    if sid in active_ids
+                }
                 for offset in range(0, len(codes), 5):
                     batch_ids = codes[offset:offset + 5]
                     try:
@@ -665,8 +684,25 @@ async def run():
                             int(session_open.timestamp() * 1000), end_ms,
                         )
                         for sid in batch_ids:
+                            candle_as_of = datetime.now(IST)
+                            option_candles = parse_candles(
+                                option_payload, sid, candle_as_of, segment="NFO"
+                            )
+                            last_recorded = last_recorded_option_candle.get(sid)
+                            for candle in option_candles:
+                                if last_recorded is None or candle.timestamp > last_recorded:
+                                    record_audit_event("option_premium_candle", {
+                                        "security_id": sid, "interval": "5minute",
+                                        "timestamp": candle.timestamp.isoformat(),
+                                        "open": candle.open, "high": candle.high,
+                                        "low": candle.low, "close": candle.close,
+                                        "volume": candle.volume,
+                                    })
+                                    last_recorded = candle.timestamp
+                            if last_recorded is not None:
+                                last_recorded_option_candle[sid] = last_recorded
                             result = atr_from_payload(
-                                option_payload, sid, datetime.now(IST),
+                                option_payload, sid, candle_as_of,
                                 period=CONFIG.option_atr_period, segment="NFO",
                             )
                             option_atr_cache[sid] = {
