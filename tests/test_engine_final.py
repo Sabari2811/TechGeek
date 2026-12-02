@@ -36,3 +36,67 @@ def test_trade_signal_model_supports_learning_metadata():
     assert q.spread_pct <= 0.04
     components = QuantEngine._score_components(0.05, 0.60, 0.14, 0.12, 10, 10000, 500, 0.5)
     assert all(value >= 0 for value in components.values())
+
+
+def test_fair_value_below_ltp_is_a_hard_rejection(monkeypatch):
+    state = make_state()
+    state.expiry = "2026-12-31"
+    q = make_option()
+    monkeypatch.setattr(QuantEngine, "phase_metrics", classmethod(lambda cls, state: {"spot_points": 40}))
+    monkeypatch.setattr(QuantEngine, "market_phase", classmethod(lambda cls, state: ("EARLY_CONFIRMATION", "BULLISH", 0.8)))
+    monkeypatch.setattr(QuantEngine, "fair_value_proxy", classmethod(lambda cls, state, quote: 90.0))
+    monkeypatch.setattr(QuantEngine, "realized_vol", classmethod(lambda cls, prices, periods_per_year=None: 0.15))
+    monkeypatch.setattr(QuantEngine, "probability_above", classmethod(lambda cls, spot, level, vol, minutes: 0.95))
+
+    signal, reason, metrics = QuantEngine.evaluate_diagnostic(state, q, 5)
+
+    assert signal is None
+    assert reason == "FAIR_VALUE_BELOW_MARKET"
+    assert metrics["fair"] == 90.0
+    assert metrics["ltp"] == q.ltp
+    assert metrics["checks"]["Mathematical valuation"] is False
+    assert metrics["failed_check"] == "Mathematical valuation"
+
+
+def test_every_displayed_checklist_item_is_mandatory_at_execution():
+    from app.execution import ExecutionEngine
+    from app.models import TradeSignal
+    import pytest
+
+    checks = {
+        "Mathematical valuation": False,
+        "Probability evidence": True,
+        "IV / RV data": True,
+        "OI activity": True,
+        "Volume activity": True,
+        "Greeks available": True,
+        "Positive net EV": True,
+        "Spread within limit": True,
+        "Entry phase": True,
+        "Direction aligned": True,
+    }
+    signal = TradeSignal(
+        action="BUY", option_type="CE", strike=25000, security_id="1",
+        symbol="NIFTY-25000-CE", entry=100, stop=95, target=109,
+        quantity=0, probability=0.7, fair_value=90, expected_value=5,
+        net_expected_value=4, reason="regression", checks=checks,
+    )
+
+    with pytest.raises(RuntimeError, match="Mathematical valuation"):
+        ExecutionEngine._validate_mandatory_checks(signal)
+
+
+def test_missing_mandatory_check_fails_closed():
+    from app.execution import ExecutionEngine
+    from app.models import TradeSignal
+    import pytest
+
+    signal = TradeSignal(
+        action="BUY", option_type="CE", strike=25000, security_id="1",
+        symbol="NIFTY-25000-CE", entry=100, stop=95, target=109,
+        quantity=0, probability=0.7, fair_value=105, expected_value=5,
+        net_expected_value=4, reason="regression", checks={},
+    )
+
+    with pytest.raises(RuntimeError, match="missing"):
+        ExecutionEngine._validate_mandatory_checks(signal)
