@@ -43,7 +43,7 @@ class QuantEngine:
         their actual elapsed time. Price-only legacy/test histories retain the
         configured-poll-interval fallback for backward compatibility.
         """
-        if observations is not None:
+        if observations:
             valid: list[tuple[datetime, float]] = []
             for timestamp, price in observations[-240:]:
                 if not isinstance(timestamp, datetime):
