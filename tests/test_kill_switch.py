@@ -19,6 +19,12 @@ def make_signal():
         symbol="NIFTY", entry=200.0, stop=180.0, target=236.0, quantity=1,
         probability=0.6, fair_value=210.0, expected_value=12.0,
         net_expected_value=10.0, reason="test",
+        checks={
+            "Mathematical valuation": True, "Probability evidence": True,
+            "IV / RV data": True, "OI activity": True, "Volume activity": True,
+            "Greeks available": True, "Positive net EV": True,
+            "Spread within limit": True, "Entry phase": True, "Direction aligned": True,
+        },
     )
 
 
