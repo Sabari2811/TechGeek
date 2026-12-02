@@ -3,7 +3,9 @@ import json
 import math
 from datetime import datetime
 import os
+import subprocess
 import time
+from pathlib import Path
 from .config import CONFIG, IST
 from .models import MarketState, SignalAudit
 from .market import IndstocksClient, load_chain_into_state, extract_market_depth, summarize_market_depth_payload, quote_source_consistency
@@ -52,6 +54,28 @@ def _exit_price_estimate_transition(
     return None, None
 
 
+def _runtime_git_revision() -> str | None:
+    """Identify the source revision used by this running process when possible."""
+    configured = os.environ.get("APP_GIT_SHA", "").strip()
+    if configured:
+        return configured
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    revision = result.stdout.strip()
+    return revision or None
+
+
 async def next_expiry(client: IndstocksClient) -> str:
     r = await client.http.get("/market/instruments/expiries", params={"underlying": "NIFTY", "segment": "DERIVATIVE"})
     r.raise_for_status()
@@ -79,6 +103,7 @@ async def run():
         "data_root": str(DATA_ROOT),
         "mode": CONFIG.mode,
         "live_order_routing_enabled": CONFIG.live_enabled(),
+        "runtime_git_sha": _runtime_git_revision(),
         "legacy_data_preserved": True,
         "legacy_journal_imported": False,
     })
