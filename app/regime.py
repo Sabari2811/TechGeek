@@ -101,5 +101,8 @@ def classify_market_regime(candles: list[Candle]) -> dict:
             "entry_allowed":False,"reason":"15m structure and 5m momentum are not aligned"}
 
 def option_direction_matches(option_type: str, regime: dict) -> bool:
-    expected = "BULLISH" if str(option_type).upper() == "CE" else "BEARISH"
+    side = str(option_type).upper()
+    if side not in {"CE", "PE"}:
+        return False
+    expected = "BULLISH" if side == "CE" else "BEARISH"
     return regime.get("entry_allowed") is True and regime.get("direction") == expected
