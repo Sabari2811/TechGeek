@@ -30,6 +30,12 @@ def make_signal():
         expected_value=12.0,
         net_expected_value=10.0,
         reason="paper persistence test",
+        checks={
+            "Mathematical valuation": True, "Probability evidence": True,
+            "IV / RV data": True, "OI activity": True, "Volume activity": True,
+            "Greeks available": True, "Positive net EV": True,
+            "Spread within limit": True, "Entry phase": True, "Direction aligned": True,
+        },
     )
 
 
