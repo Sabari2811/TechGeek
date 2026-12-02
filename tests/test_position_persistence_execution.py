@@ -48,7 +48,7 @@ def setup_isolated_state(monkeypatch, tmp_path):
     assert CONFIG.live_enabled() is False
 
 
-def test_paper_entry_persists_and_full_exit_clears_position(tmp_path, monkeypatch):
+def test_paper_entry_persists_and_full_exit_clears_position(tmp_path, monkeypatch, isolated_execution_paper_journal):
     setup_isolated_state(monkeypatch, tmp_path)
     engine = ExecutionEngine(NoBrokerOrders())
 
@@ -65,7 +65,7 @@ def test_paper_entry_persists_and_full_exit_clears_position(tmp_path, monkeypatc
     assert session_state.load_open_position(position.opened_at.date()) is None
 
 
-def test_paper_entry_persistence_failure_trips_kill_switch(tmp_path, monkeypatch):
+def test_paper_entry_persistence_failure_trips_kill_switch(tmp_path, monkeypatch, isolated_execution_paper_journal):
     setup_isolated_state(monkeypatch, tmp_path)
 
     def fail_save(*args, **kwargs):
