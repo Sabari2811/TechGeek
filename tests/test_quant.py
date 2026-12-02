@@ -190,8 +190,8 @@ def test_realized_vol_timestamped_history_rejects_duplicate_or_out_of_order_time
     observations.insert(10, observations[9])
     observations.insert(15, (start + timedelta(seconds=1), 100.5))
     expected_observations = [
-        item for index, item in enumerate(observations)
-        if index not in {10, 16}
+        (start + timedelta(seconds=i * 2), 100.0 + i * 0.1)
+        for i in range(21)
     ]
     # The production function skips non-increasing timestamps, retaining the
     # first valid observation at each timestamp.
