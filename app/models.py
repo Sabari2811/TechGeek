@@ -22,6 +22,11 @@ class OptionQuote:
     vega: float = 0.0
     lot_size: int = 1
     observed_at: Optional[datetime] = None
+    atr_5m: float = 0.0
+    atr_ready: bool = False
+    atr_reason: str = "not loaded"
+    atr_bars_used: int = 0
+    atr_last_candle_close: Optional[datetime] = None
 
     @property
     def oi_change(self) -> float:
