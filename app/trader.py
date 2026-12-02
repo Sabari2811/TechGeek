@@ -437,6 +437,10 @@ async def run():
                         p.high_water_mark = max(p.high_water_mark, live_ltp)
                         if position_atr_result and position_atr_result.ready:
                             p.current_atr = position_atr_result.atr
+                            # Persist the latest premium high-water mark and ATR
+                            # at the refresh cadence so restart recovery preserves
+                            # trailing-stop context without per-tick disk writes.
+                            save_open_position(p, today)
                             trail_candidate = calculate_atr_trailing_stop(
                                 p.signal.stop, p.high_water_mark, p.current_atr,
                                 CONFIG.option_atr_multiplier, p.signal.target,
