@@ -76,6 +76,8 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
     market_regimes = [e for e in events if e.get("event_type") == "market_regime"]
     option_atr_stops = [e for e in events if e.get("event_type") == "option_atr_stop"]
     option_atr_universe = [e for e in events if e.get("event_type") == "option_atr_universe"]
+    option_premium_candles = [e for e in events if e.get("event_type") == "option_premium_candle"]
+    nifty_regime_candles = [e for e in events if e.get("event_type") == "nifty_regime_candle"]
     micro_payloads = [e.get("payload", {}) for e in micro]
     sweep_values = [float(p["sweep_score"]) for p in micro_payloads
                     if isinstance(p.get("sweep_score"), (int, float))]
@@ -136,6 +138,8 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
             "market_regime_observations": len(market_regimes),
             "option_atr_stop_calculations": len(option_atr_stops),
             "option_atr_universe_snapshots": len(option_atr_universe),
+            "option_premium_candle_records": len(option_premium_candles),
+            "nifty_regime_candle_records": len(nifty_regime_candles),
             "option_chain_snapshots": len(chain_records),
             "recorded_session_ledger_pnl": realized,
             "gross_pnl": realized,
@@ -159,6 +163,8 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
         "market_regime_evidence": [_redact(e) for e in market_regimes],
         "option_atr_stops": [_redact(e) for e in option_atr_stops],
         "option_atr_universe": [_redact(e) for e in option_atr_universe],
+        "option_premium_candle_evidence": [_redact(e) for e in option_premium_candles],
+        "nifty_regime_candle_evidence": [_redact(e) for e in nifty_regime_candles],
         "candidate_evaluations": [_redact(e) for e in candidate_evaluations],
         "quote_source_consistency": [_redact(e) for e in quote_consistency],
         "warnings": warnings,
