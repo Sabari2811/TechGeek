@@ -37,6 +37,21 @@ def _entry_audit_policy(
     return "signal_accepted_for_execution", ""
 
 
+def _exit_price_estimate_transition(
+    position_key: str,
+    bid: float,
+    previous_key: str | None,
+) -> tuple[str | None, str | None]:
+    """Emit one audit event per contiguous missing-bid episode for a position."""
+    if bid <= 0:
+        if previous_key != position_key:
+            return "exit_price_estimated", position_key
+        return None, position_key
+    if previous_key == position_key:
+        return "exit_price_estimate_ended", None
+    return None, None
+
+
 async def next_expiry(client: IndstocksClient) -> str:
     r = await client.http.get("/market/instruments/expiries", params={"underlying": "NIFTY", "segment": "DERIVATIVE"})
     r.raise_for_status()
@@ -178,6 +193,7 @@ async def run():
     reported_day = None
     last_research_sync = 0.0
     research_sync_interval = max(60, int(os.getenv('GH_RESEARCH_SYNC_INTERVAL_SECONDS', '300')))
+    last_exit_estimate_key = None
 
     try:
         while True:
@@ -317,15 +333,31 @@ async def run():
                     live_ltp = p.current_price
                     exit_price_basis = "BID" if p.quote_bid > 0 else "LTP_ESTIMATE"
                     exit_price = p.quote_bid if p.quote_bid > 0 else live_ltp
-                    if exit_price_basis == "LTP_ESTIMATE":
+                    position_key = f"{p.signal.security_id}:{p.opened_at.isoformat()}"
+                    estimate_event, last_exit_estimate_key = _exit_price_estimate_transition(
+                        position_key, p.quote_bid, last_exit_estimate_key
+                    )
+                    if estimate_event == "exit_price_estimated":
                         record_audit_event("exit_price_estimated", {
                             "security_id": p.signal.security_id,
                             "symbol": p.signal.symbol,
                             "opened_at": p.opened_at.isoformat(),
                             "reason": "No positive bid in fresh quote; PAPER exit uses LTP estimate, not executable bid",
+                            "observation": "first_missing_bid_in_contiguous_episode",
                             "ltp": live_ltp,
                             "bid": p.quote_bid,
                             "ask": p.quote_ask,
+                            "quote_source": p.quote_source,
+                            "quote_age_seconds": p.quote_age_seconds,
+                        })
+                    elif estimate_event == "exit_price_estimate_ended":
+                        record_audit_event("exit_price_estimate_ended", {
+                            "security_id": p.signal.security_id,
+                            "symbol": p.signal.symbol,
+                            "opened_at": p.opened_at.isoformat(),
+                            "reason": "Positive bid returned; subsequent PAPER exits can use the bid",
+                            "bid": p.quote_bid,
+                            "ltp": live_ltp,
                             "quote_source": p.quote_source,
                             "quote_age_seconds": p.quote_age_seconds,
                         })
