@@ -22,7 +22,7 @@ from .raw_data import record_option_chain, record_audit_event
 from .daily_reports import write_daily_report
 from .terminal import Terminal
 from .order_journal import enforce_startup_reconciliation, fetch_read_only_broker_reconciliation
-from .kill_switch import status as kill_switch_status
+from .kill_switch import status as kill_switch_status, is_paper_valuation_hold
 from .research_sync import upload_pending_batches
 from .storage import DATA_ROOT, CAMPAIGN_ID, LEGACY_DATA_ROOT
 
@@ -37,7 +37,16 @@ def _entry_audit_policy(
         return "signal_accepted_for_monitoring", "startup reconciliation safety hold"
     if kill_switch_enabled:
         reason = str(kill_switch_reason or "enabled").strip()
-        return "signal_accepted_for_monitoring", f"persistent entry kill switch: {reason}"
+        paper_valuation_override = (
+            CONFIG.mode == "PAPER"
+            and not CONFIG.live_enabled()
+            and is_paper_valuation_hold(reason)
+        )
+        if not paper_valuation_override:
+            return "signal_accepted_for_monitoring", f"persistent entry kill switch: {reason}"
+        # Only the exact historical valuation-bypass lock is eligible. The
+        # execution boundary rechecks the full mandatory checklist and journal.
+        return "signal_accepted_for_execution", ""
     return "signal_accepted_for_execution", ""
 
 
@@ -1017,6 +1026,14 @@ async def run():
                 acceptance_event,
                 {
                 "execution_block_reason": execution_block_reason or None,
+                "persistent_kill_switch_enabled": entry_kill_enabled,
+                "paper_valuation_hold_override": bool(
+                    entry_kill_enabled
+                    and CONFIG.mode == "PAPER"
+                    and not CONFIG.live_enabled()
+                    and is_paper_valuation_hold(entry_kill_reason)
+                    and not monitor_only
+                ),
                 "security_id": signal.security_id,
                 "symbol": signal.symbol,
                 "option_type": signal.option_type,
