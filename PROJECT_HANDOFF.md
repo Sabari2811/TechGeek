@@ -459,3 +459,14 @@ No live order routing was enabled or used during these changes.
 - Added timestamped OHLC audit capture for each option contract and NIFTY regime input. Post-market replay reconstructs ATR and regime using only candles both completed and recorded by each snapshot time, preventing look-ahead. Added unit coverage for Wilder ATR, candle completeness, gap handling, 15-minute aggregation, bullish/bearish regime alignment, stop/target arithmetic and one-way trailing-stop safety.
 - Because ATR requires 14 completed 5-minute bars from the current session, the earliest normal entry is after 10:25 IST (assuming all bars are present); this deliberately avoids using prior-session gaps or fabricated quote samples. If any required candle is missing, the latest contiguous run is too short, or provider history is unavailable, the candidate is blocked.
 - This branch is based on PR #46 head `a63bce7b04c2162de8a800944fa532939214f163`; PR #46 remains a prerequisite. Run CI and local Windows tests before any merge. No app startup, live broker routing, deployment, merge or persistent trading-state changes were performed.
+
+
+## 2026-12-03 — PAPER entry permission under historical valuation hold
+
+- User clarified that a valid, fully checked strategy signal should be allowed to create a simulated PAPER position; the persistent safety lock must not silently turn all PAPER signal handling into monitor-only mode for this one known historical reason.
+- Added a narrow, exact-reason exception for `HOLD: mandatory mathematical valuation gate bypass detected`. It applies only when mode is PAPER and live routing is disabled. The persistent kill-switch file remains ON and is not edited or cleared.
+- The execution boundary independently revalidates all mandatory mathematical/strategy checklist items. The PAPER exception also rechecks the order journal; any unresolved order intent continues to block entry. Startup monitor-only and PAPER-position persistence/recovery holds remain blocking.
+- Unknown, unreadable, corrupt, operator, unresolved-order, and persistence-related kill-switch reasons remain fail-closed. The terminal banner distinguishes the narrow PAPER-only validated-entry exception from a full startup hold.
+- Market-regime policy is unchanged: accumulation, distribution, range, transition, divergence and unavailable regimes remain non-entry states; only confirmed aligned trend/breakout candidates can proceed.
+- Real-money broker order routing is hard-disabled in configuration; setting `TRADING_MODE=LIVE` or `ENABLE_LIVE_TRADING=YES` cannot enable it. Startup remains PAPER-only.
+- Added tests for the exact-reason override, unresolved journal blocking, unknown-reason blocking, trader audit policy and permanent live-routing disablement. CI and Windows-local tests are pending. No local app startup, campaign/position/journal/kill-switch mutation, deployment or merge was performed.
