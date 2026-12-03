@@ -146,3 +146,18 @@ def test_trader_policy_allows_only_exact_valuation_hold_for_paper(monkeypatch):
     assert trader._entry_audit_policy(
         False, True, "operator emergency stop",
     )[0] == "signal_accepted_for_monitoring"
+
+
+def test_execution_refuses_non_paper_mode_even_when_kill_switch_is_off(monkeypatch):
+    from app import execution
+
+    monkeypatch.setattr(execution, "CONFIG", SimpleNamespace(
+        mode="LIVE", live_enabled=lambda: False,
+    ))
+    engine = ExecutionEngine(NoOrderClient())
+
+    async def scenario():
+        with pytest.raises(RuntimeError, match="PAPER simulation only"):
+            await engine.enter(make_signal(), 1)
+
+    asyncio.run(scenario())
