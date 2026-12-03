@@ -195,6 +195,8 @@ class ExecutionEngine:
             )
 
     async def enter(self, signal: TradeSignal, quantity: int) -> Position:
+        if CONFIG.mode != "PAPER" or CONFIG.live_enabled():
+            raise RuntimeError("Entry blocked: this application permits PAPER simulation only; broker routing is disabled")
         kill_enabled, kill_reason = kill_switch_status()
         paper_valuation_override = (
             kill_enabled
