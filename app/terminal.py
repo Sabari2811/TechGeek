@@ -2,7 +2,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from .config import CONFIG
 from .models import Position, TradeRecord
-from .kill_switch import status as kill_switch_status
+from .kill_switch import status as kill_switch_status, is_paper_valuation_hold
 
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -88,8 +88,22 @@ class Terminal:
             print(f"║ {Terminal._paint('MONITOR ONLY — ORDER EXECUTION DISABLED', YELLOW)}")
             print(f"║ {Terminal._safety_hold_reason[:54]}")
         kill_enabled, kill_reason = kill_switch_status()
-        switch_label = "ON — NEW ENTRIES BLOCKED" if kill_enabled else "OFF"
-        switch_color = RED if kill_enabled else GREEN
+        paper_override = (
+            kill_enabled
+            and not Terminal._safety_hold_reason
+            and CONFIG.mode == "PAPER"
+            and not CONFIG.live_enabled()
+            and is_paper_valuation_hold(kill_reason)
+        )
+        if Terminal._safety_hold_reason:
+            switch_label = "ON — STARTUP HOLD; ALL ENTRIES BLOCKED"
+            switch_color = RED
+        elif paper_override:
+            switch_label = "ON — PAPER VALIDATED ENTRIES ALLOWED"
+            switch_color = YELLOW
+        else:
+            switch_label = "ON — NEW ENTRIES BLOCKED" if kill_enabled else "OFF"
+            switch_color = RED if kill_enabled else GREEN
         print(f"║ ENTRY KILL SWITCH: {Terminal._paint(switch_label, switch_color)}")
         if kill_enabled and kill_reason:
             print(f"║ Reason: {kill_reason[:44]}")
