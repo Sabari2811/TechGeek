@@ -13,6 +13,17 @@ from .storage import DATA_ROOT
 
 KILL_SWITCH_PATH = DATA_ROOT / "kill_switch.json"
 
+# This legacy lock was raised after a historical mathematical-valuation
+# checklist bypass. The corrected engine and execution boundary now validate
+# every mandatory checklist item independently. In PAPER mode only, this one
+# exact reason may be overridden; unreadable, unknown, operator, order-journal,
+# and persistence locks remain fail-closed.
+PAPER_VALUATION_HOLD_REASON = "HOLD: mandatory mathematical valuation gate bypass detected"
+
+
+def is_paper_valuation_hold(reason: str) -> bool:
+    return str(reason or "").strip() == PAPER_VALUATION_HOLD_REASON
+
 
 def status() -> tuple[bool, str]:
     try:
