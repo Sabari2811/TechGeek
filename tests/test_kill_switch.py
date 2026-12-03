@@ -25,6 +25,9 @@ def make_signal():
             "IV / RV data": True, "OI activity": True, "Volume activity": True,
             "Greeks available": True, "Positive net EV": True,
             "Spread within limit": True, "Entry phase": True, "Direction aligned": True,
+            "Liquidity / spread": True, "Option quote freshness": True,
+            "Quote source consistency": True, "Microstructure confirmation": True,
+            "Risk / session": True,
         },
     )
 
