@@ -89,6 +89,22 @@ def test_exact_valuation_hold_allows_only_simulated_paper_entry(tmp_path, monkey
     assert kill_switch.status() == (True, kill_switch.PAPER_VALUATION_HOLD_REASON)
 
 
+@pytest.mark.parametrize("failed_check", [
+    "Liquidity / spread",
+    "Option quote freshness",
+    "Quote source consistency",
+    "Microstructure confirmation",
+    "Risk / session",
+])
+def test_execution_rejects_false_displayed_execution_checks(failed_check):
+    from app.execution import ExecutionEngine
+
+    signal = make_signal()
+    signal.checks[failed_check] = False
+    with pytest.raises(RuntimeError, match=failed_check):
+        ExecutionEngine._validate_mandatory_checks(signal)
+
+
 def test_valuation_hold_override_still_blocks_unresolved_order_journal(tmp_path, monkeypatch):
     from app import execution
 
