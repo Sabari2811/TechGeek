@@ -6,9 +6,13 @@ from datetime import datetime
 from .config import CONFIG, IST
 from .models import Position, TradeRecord, TradeSignal
 from .market import IndstocksClient
-from .kill_switch import status as kill_switch_status, set_enabled as set_kill_switch
+from .kill_switch import (
+    status as kill_switch_status,
+    set_enabled as set_kill_switch,
+    is_paper_valuation_hold,
+)
 from .raw_data import record_audit_event
-from .order_journal import record_order_event
+from .order_journal import record_order_event, unresolved_orders
 from .paper_journal import record_paper_trade_event
 from .session_state import save_open_position, clear_open_position
 
@@ -187,8 +191,22 @@ class ExecutionEngine:
 
     async def enter(self, signal: TradeSignal, quantity: int) -> Position:
         kill_enabled, kill_reason = kill_switch_status()
-        if kill_enabled:
+        paper_valuation_override = (
+            kill_enabled
+            and CONFIG.mode == "PAPER"
+            and not CONFIG.live_enabled()
+            and is_paper_valuation_hold(kill_reason)
+        )
+        if kill_enabled and not paper_valuation_override:
             raise RuntimeError(f"Entry blocked by persistent kill switch: {kill_reason}")
+        if paper_valuation_override:
+            # The override is deliberately narrow: unresolved broker-order
+            # intents still block PAPER entries, and no broker order is sent.
+            unresolved = unresolved_orders()
+            if unresolved:
+                raise RuntimeError(
+                    "Entry blocked: unresolved order journal remains under PAPER valuation-hold override"
+                )
         if self.position is not None:
             raise RuntimeError("Cannot enter: a position is already open")
         if quantity <= 0:
