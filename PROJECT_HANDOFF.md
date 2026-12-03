@@ -470,3 +470,11 @@ No live order routing was enabled or used during these changes.
 - Market-regime policy is unchanged: accumulation, distribution, range, transition, divergence and unavailable regimes remain non-entry states; only confirmed aligned trend/breakout candidates can proceed.
 - Real-money broker order routing is hard-disabled in configuration; setting `TRADING_MODE=LIVE` or `ENABLE_LIVE_TRADING=YES` cannot enable it. Startup remains PAPER-only.
 - Added tests for the exact-reason override, unresolved journal blocking, unknown-reason blocking, trader audit policy and permanent live-routing disablement. CI and Windows-local tests are pending. No local app startup, campaign/position/journal/kill-switch mutation, deployment or merge was performed.
+
+
+## 2026-12-03 — PR #47 CI repair and validation update
+
+- PR #48 has been merged into the ATR/regime feature branch. Its PAPER-only historical valuation-hold exception keeps the persistent kill switch ON and only permits the exact legacy valuation-hold reason to pass through when the application is in PAPER mode, startup is not monitor-only, and the order journal is clear. The execution boundary independently validates all required checks.
+- The first integrated CI run exposed five stale test assumptions: fixtures omitted the newly mandatory quote/liquidity/microstructure/risk checks, and one legacy test expected non-PAPER execution to create a simulated position. Updated those fixtures and changed the non-PAPER test to assert rejection, matching the permanent PAPER-only execution boundary.
+- Latest GitHub Actions run for the updated PR #47 head passed: 253 tests on each of Python 3.11, 3.12 and 3.14; compilation and dependency installation also passed.
+- Windows-local validation remains outstanding. Do not merge PR #47 or start the application until the user runs the Windows test suite against the updated feature branch and confirms the result. No live routing, kill-switch state, position state, order journal or campaign files were modified.
