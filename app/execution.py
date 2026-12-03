@@ -173,6 +173,11 @@ class ExecutionEngine:
             "Spread within limit",
             "Entry phase",
             "Direction aligned",
+            "Liquidity / spread",
+            "Option quote freshness",
+            "Quote source consistency",
+            "Microstructure confirmation",
+            "Risk / session",
         )
         checks = signal.checks or {}
         if signal.stop_model == "OPTION_PREMIUM_ATR":
