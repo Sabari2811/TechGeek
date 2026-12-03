@@ -4,6 +4,8 @@ from datetime import datetime
 from .config import CONFIG
 from .models import MarketState, TradeSignal
 
+OPTION_TICK_SIZE = 0.05
+
 @dataclass
 class RiskState:
     trades_today: int = 0
@@ -13,11 +15,10 @@ class RiskState:
 
 
 def calculate_stop_target(entry_price: float, spot_price: float, reward_risk: float = 1.8) -> tuple[float, float]:
-    """Calculate option stop/target from the executable entry price.
+    """Legacy spot-distance helper retained for old tests and callers only.
 
-    The stop-distance policy retains the existing formula, but uses entry
-    rather than last-traded price so risk sizing and the target use the same
-    price basis as the proposed trade.
+    The intraday strategy must use calculate_atr_stop_target() with the
+    selected option contract's own completed premium candles.
     """
     values = (entry_price, spot_price, reward_risk)
     if not all(
@@ -30,6 +31,45 @@ def calculate_stop_target(entry_price: float, spot_price: float, reward_risk: fl
         raise ValueError("calculated stop must be positive and below entry")
     target = entry_price + (entry_price - stop) * reward_risk
     return stop, target
+
+
+def calculate_atr_stop_target(entry_price: float, option_atr: float,
+                               atr_multiplier: float = 1.5,
+                               reward_risk: float = 1.8) -> tuple[float, float]:
+    """Set a long-option stop and fixed target from that contract premium ATR."""
+    values = (entry_price, option_atr, atr_multiplier, reward_risk)
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values):
+        raise ValueError("entry, option ATR, ATR multiplier and reward/risk must be positive")
+    distance = option_atr * atr_multiplier
+    stop = entry_price - distance
+    if not math.isfinite(stop) or stop <= 0 or stop >= entry_price:
+        raise ValueError("ATR stop distance is invalid for the selected option premium")
+    target = entry_price + distance * reward_risk
+    if not math.isfinite(target) or target <= entry_price:
+        raise ValueError("ATR target is invalid")
+    stop = round(round(stop / OPTION_TICK_SIZE) * OPTION_TICK_SIZE, 2)
+    target = round(round(target / OPTION_TICK_SIZE) * OPTION_TICK_SIZE, 2)
+    if not (0 < stop < entry_price < target):
+        raise ValueError("ATR levels are invalid after option tick-size rounding")
+    return stop, target
+
+
+def calculate_atr_trailing_stop(current_stop: float, high_water_mark: float,
+                                option_atr: float, atr_multiplier: float = 1.5,
+                                target_price: float | None = None) -> float:
+    """Ratchet a long-option premium stop upward only; never widen initial risk."""
+    values = (current_stop, high_water_mark, option_atr, atr_multiplier)
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in values):
+        raise ValueError("trailing-stop inputs must be positive finite numbers")
+    if high_water_mark < current_stop:
+        raise ValueError("high-water mark cannot be below the current stop")
+    candidate = high_water_mark - option_atr * atr_multiplier
+    if target_price is not None:
+        if not isinstance(target_price, (int, float)) or not math.isfinite(target_price) or target_price <= current_stop:
+            raise ValueError("target must be finite and above the current stop")
+        candidate = min(candidate, target_price - OPTION_TICK_SIZE)
+    rounded = math.ceil(max(current_stop, candidate) / OPTION_TICK_SIZE - 1e-12) * OPTION_TICK_SIZE
+    return round(rounded, 2)
 
 
 def cap_quantity_to_lots(raw_quantity: int, lot_size: int, max_lots: int) -> int:

@@ -1,7 +1,7 @@
 import asyncio
 import json
 import math
-from datetime import datetime
+from datetime import datetime, time as datetime_time
 import os
 import subprocess
 import time
@@ -12,7 +12,9 @@ from .market import IndstocksClient, load_chain_into_state, extract_market_depth
 from .strike_selection import select_strategy_option_chain
 from .math_engine import QuantEngine
 from .microstructure import MicrostructureEngine, MicrostructureState
-from .risk import RiskManager, calculate_stop_target, cap_quantity_to_lots, daily_risk_check
+from .risk import RiskManager, calculate_atr_trailing_stop, cap_quantity_to_lots, daily_risk_check
+from .option_atr import AtrResult, atr_from_payload, parse_candles
+from .regime import classify_market_regime, option_direction_matches
 from .execution import ExecutionEngine
 from .learning import IncrementalLearner
 from .session_state import load_today, load_today_trades, save_today, load_open_position
@@ -20,7 +22,7 @@ from .raw_data import record_option_chain, record_audit_event
 from .daily_reports import write_daily_report
 from .terminal import Terminal
 from .order_journal import enforce_startup_reconciliation, fetch_read_only_broker_reconciliation
-from .kill_switch import status as kill_switch_status
+from .kill_switch import status as kill_switch_status, is_paper_valuation_hold
 from .research_sync import upload_pending_batches
 from .storage import DATA_ROOT, CAMPAIGN_ID, LEGACY_DATA_ROOT
 
@@ -35,7 +37,16 @@ def _entry_audit_policy(
         return "signal_accepted_for_monitoring", "startup reconciliation safety hold"
     if kill_switch_enabled:
         reason = str(kill_switch_reason or "enabled").strip()
-        return "signal_accepted_for_monitoring", f"persistent entry kill switch: {reason}"
+        paper_valuation_override = (
+            CONFIG.mode == "PAPER"
+            and not CONFIG.live_enabled()
+            and is_paper_valuation_hold(reason)
+        )
+        if not paper_valuation_override:
+            return "signal_accepted_for_monitoring", f"persistent entry kill switch: {reason}"
+        # Only the exact historical valuation-bypass lock is eligible. The
+        # execution boundary rechecks the full mandatory checklist and journal.
+        return "signal_accepted_for_execution", ""
     return "signal_accepted_for_execution", ""
 
 
@@ -219,6 +230,15 @@ async def run():
     last_research_sync = 0.0
     research_sync_interval = max(60, int(os.getenv('GH_RESEARCH_SYNC_INTERVAL_SECONDS', '300')))
     last_exit_estimate_key = None
+    last_regime_fetch = 0.0
+    regime_result = None
+    last_option_atr_fetch = 0.0
+    option_atr_cache = {}
+    last_position_atr_fetch = 0.0
+    position_atr_result = None
+    position_atr_security_id = ""
+    last_recorded_nifty_candle = None
+    last_recorded_option_candle = {}
 
     try:
         while True:
@@ -233,6 +253,19 @@ async def run():
                 state.spot = 0.0
                 state.timestamp = None
                 expiry = None
+                regime_result = None
+                last_regime_fetch = 0.0
+                state.market_regime = "UNKNOWN"
+                state.market_regime_direction = "NEUTRAL"
+                state.market_regime_confidence = 0.0
+                state.market_regime_entry_allowed = False
+                last_option_atr_fetch = 0.0
+                option_atr_cache.clear()
+                last_position_atr_fetch = 0.0
+                position_atr_result = None
+                position_atr_security_id = ""
+                last_recorded_nifty_candle = None
+                last_recorded_option_candle.clear()
                 execution.closed_trades.clear()
                 save_today([], today, execution.closed_trades)
             learning.learn_if_new_day()
@@ -310,6 +343,76 @@ async def run():
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
+            # Refresh the NIFTY regime before monitoring an open position as
+            # well as before selecting a new one. A confirmed opposite regime
+            # can close the position; neutral/uncertain regimes never force an exit.
+            now_ist = datetime.now(IST)
+            if (regime_result is None or
+                    time.monotonic() - last_regime_fetch >= CONFIG.regime_refresh_seconds):
+                session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
+                try:
+                    regime_payload = await client.historical_candles(
+                        "5minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
+                        int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
+                    )
+                    nifty_bars = parse_candles(
+                        regime_payload, CONFIG.nifty_underlying_id, now_ist, segment="NSE"
+                    )
+                    for candle in nifty_bars:
+                        if last_recorded_nifty_candle is None or candle.timestamp > last_recorded_nifty_candle:
+                            record_audit_event("nifty_regime_candle", {
+                                "security_id": CONFIG.nifty_underlying_id,
+                                "interval": "5minute",
+                                "timestamp": candle.timestamp.isoformat(),
+                                "open": candle.open, "high": candle.high,
+                                "low": candle.low, "close": candle.close,
+                                "volume": candle.volume,
+                            })
+                            last_recorded_nifty_candle = candle.timestamp
+                    regime_result = classify_market_regime(nifty_bars)
+                    regime_result["candle_count_5m"] = len(nifty_bars)
+                except Exception as regime_exc:
+                    regime_result = {
+                        "regime": "DATA_UNAVAILABLE", "direction": "NEUTRAL",
+                        "confidence": 0.0, "entry_allowed": False,
+                        "reason": f"historical NIFTY candles unavailable: {type(regime_exc).__name__}",
+                    }
+                state.market_regime = regime_result.get("regime", "DATA_UNAVAILABLE")
+                state.market_regime_direction = regime_result.get("direction", "NEUTRAL")
+                state.market_regime_confidence = float(regime_result.get("confidence", 0.0) or 0.0)
+                state.market_regime_entry_allowed = regime_result.get("entry_allowed") is True
+                last_regime_fetch = time.monotonic()
+                record_audit_event("market_regime", {
+                    "timestamp_ist": now_ist.isoformat(),
+                    "underlying": "NIFTY",
+                    "timeframes": ["5minute", "15minute_aggregated"],
+                    **regime_result,
+                })
+
+            if (execution.position
+                    and execution.position.signal.stop_model == "OPTION_PREMIUM_ATR"):
+                held_security_id = execution.position.signal.security_id
+                if (position_atr_security_id != held_security_id
+                        or time.monotonic() - last_position_atr_fetch >= CONFIG.option_atr_refresh_seconds):
+                    session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
+                    try:
+                        held_payload = await client.historical_candles(
+                            "5minute", [f"NFO_{held_security_id}"],
+                            int(session_open.timestamp() * 1000),
+                            int(datetime.now(IST).timestamp() * 1000),
+                        )
+                        position_atr_result = atr_from_payload(
+                            held_payload, held_security_id, datetime.now(IST),
+                            period=CONFIG.option_atr_period, segment="NFO", require_volume=True,
+                        )
+                    except Exception as held_atr_exc:
+                        position_atr_result = AtrResult(
+                            False, period=CONFIG.option_atr_period,
+                            reason=f"position ATR refresh unavailable: {type(held_atr_exc).__name__}",
+                        )
+                    position_atr_security_id = held_security_id
+                    last_position_atr_fetch = time.monotonic()
+
             if execution.position:
                 p = execution.position
                 q = state.get_option(p.signal.strike, p.signal.option_type)
@@ -325,6 +428,52 @@ async def run():
                     p.quote_age_seconds = float(live_quote.get("response_latency_seconds", 0.0))
                     p.quote_source = live_quote.get("source", "full_quote")
                     p.quote_stale = p.quote_age_seconds > CONFIG.stale_seconds
+                except Exception as exc:
+                    # Never silently treat the old option-chain LTP as current.
+                    # Keep the last observed price for display, but block
+                    # price-triggered exits until a fresh quote is available.
+                    p.quote_age_seconds = max(p.quote_age_seconds, CONFIG.stale_seconds + 1.0)
+                    p.quote_source = "stale"
+                    p.quote_stale = True
+                    quote_error = str(exc)
+
+                if not p.quote_stale:
+                    live_ltp = p.current_price
+                    exit_price_basis = "BID" if p.quote_bid > 0 else "LTP_ESTIMATE"
+                    exit_price = p.quote_bid if p.quote_bid > 0 else live_ltp
+
+                    # Maintain a one-way ATR trail on the selected option premium.
+                    # The original stop can only rise, never widen; target remains
+                    # the fixed 1.8R level calculated at entry.
+                    if p.signal.stop_model == "OPTION_PREMIUM_ATR":
+                        p.high_water_mark = max(p.high_water_mark, live_ltp)
+                        if position_atr_result and position_atr_result.ready:
+                            p.current_atr = position_atr_result.atr
+                            # Persist the latest premium high-water mark and ATR
+                            # at the refresh cadence so restart recovery preserves
+                            # trailing-stop context without per-tick disk writes.
+                            save_open_position(p, today)
+                            trail_candidate = calculate_atr_trailing_stop(
+                                p.signal.stop, p.high_water_mark, p.current_atr,
+                                CONFIG.option_atr_multiplier, p.signal.target,
+                            )
+                            if trail_candidate > p.signal.stop:
+                                previous_stop = p.signal.stop
+                                p.signal.stop = trail_candidate
+                                save_open_position(p, today)
+                                record_audit_event("atr_trailing_stop_raised", {
+                                    "security_id": p.signal.security_id,
+                                    "symbol": p.signal.symbol,
+                                    "previous_stop": previous_stop,
+                                    "new_stop": p.signal.stop,
+                                    "high_water_mark": p.high_water_mark,
+                                    "current_option_atr": p.current_atr,
+                                    "atr_period": CONFIG.option_atr_period,
+                                    "atr_interval": "5minute",
+                                    "target_price_unchanged": p.signal.target,
+                                    "reason": "one-way premium ATR trail; stop never widened",
+                                })
+
                     record_audit_event("position_quote", {
                         "security_id": p.signal.security_id,
                         "symbol": p.signal.symbol,
@@ -341,23 +490,55 @@ async def run():
                         "quote_source": p.quote_source,
                         "quote_age_seconds": p.quote_age_seconds,
                         "quote_freshness_basis": live_quote.get("freshness_basis", "unknown"),
-                        "quote_stale": p.quote_stale,
+                        "quote_stale": False,
                         "exit_price_basis": ("BID" if p.quote_bid > 0 else "LTP_ESTIMATE"),
                         "exit_price_executable": p.quote_bid > 0,
                     })
-                except Exception as exc:
-                    # Never silently treat the old option-chain LTP as current.
-                    # Keep the last observed price for display, but block
-                    # price-triggered exits until a fresh quote is available.
-                    p.quote_age_seconds = max(p.quote_age_seconds, CONFIG.stale_seconds + 1.0)
-                    p.quote_source = "stale"
-                    p.quote_stale = True
-                    quote_error = str(exc)
 
-                if not p.quote_stale:
-                    live_ltp = p.current_price
-                    exit_price_basis = "BID" if p.quote_bid > 0 else "LTP_ESTIMATE"
-                    exit_price = p.quote_bid if p.quote_bid > 0 else live_ltp
+                    if (regime_result
+                            and regime_result.get("entry_allowed") is True
+                            and not option_direction_matches(p.signal.option_type, regime_result)):
+                        closed = await execution.exit(exit_price, "REGIME REVERSAL", price_basis=exit_price_basis)
+                        if closed is None:
+                            record_audit_event("position_regime_reversal_partial", {
+                                "security_id": p.signal.security_id,
+                                "symbol": p.signal.symbol,
+                                "opened_at": p.opened_at.isoformat(),
+                                "remaining_quantity": execution.position.quantity if execution.position else 0,
+                                "regime": regime_result,
+                                "reason": "opposing regime exit did not fully close the PAPER position",
+                            })
+                            Terminal.waiting(
+                                state.spot,
+                                f"Partial regime-reversal exit fill; {execution.position.quantity} units remain open.",
+                            )
+                            await asyncio.sleep(CONFIG.poll_seconds)
+                            continue
+                        record_audit_event("position_regime_reversal", {
+                            "security_id": p.signal.security_id,
+                            "symbol": p.signal.symbol,
+                            "option_type": p.signal.option_type,
+                            "opened_at": p.opened_at.isoformat(),
+                            "quantity": closed.quantity,
+                            "regime": regime_result,
+                            "exit_price_basis": exit_price_basis,
+                            "exit_price": exit_price,
+                            "reason": "confirmed NIFTY regime moved against the open option direction",
+                        })
+                        risk.record_trade(closed.realized_pnl)
+                        learning.record(
+                            p.signal, closed.realized_pnl,
+                            outcome_id=f"{p.signal.security_id}:{p.opened_at.isoformat()}",
+                        )
+                        save_today(state.spot_history, today, execution.closed_trades)
+                        Terminal.set_trade_state(
+                            execution.position, execution.closed_trades,
+                            len(execution.closed_trades) + (1 if execution.position else 0),
+                        )
+                        Terminal.closed(closed, state.spot, execution.closed_trades, risk.state.trades_today)
+                        await asyncio.sleep(1)
+                        continue
+
                     position_key = f"{p.signal.security_id}:{p.opened_at.isoformat()}"
                     estimate_event, last_exit_estimate_key = _exit_price_estimate_transition(
                         position_key, p.quote_bid, last_exit_estimate_key
@@ -419,6 +600,28 @@ async def run():
                         await asyncio.sleep(1)
                         continue
 
+                else:
+                    record_audit_event("position_quote", {
+                        "security_id": p.signal.security_id,
+                        "symbol": p.signal.symbol,
+                        "option_type": p.signal.option_type,
+                        "strike": p.signal.strike,
+                        "opened_at": p.opened_at.isoformat(),
+                        "quantity": p.quantity,
+                        "entry_price": p.entry_price,
+                        "stop_price": p.signal.stop,
+                        "target_price": p.signal.target,
+                        "ltp": p.current_price,
+                        "bid": p.quote_bid,
+                        "ask": p.quote_ask,
+                        "quote_source": p.quote_source,
+                        "quote_age_seconds": p.quote_age_seconds,
+                        "quote_freshness_basis": live_quote.get("freshness_basis", "unknown") if live_quote else "unavailable",
+                        "quote_stale": True,
+                        "exit_price_basis": ("BID" if p.quote_bid > 0 else "LTP_ESTIMATE"),
+                        "exit_price_executable": p.quote_bid > 0,
+                    })
+
                 if not CONFIG.entries_allowed():
                     # A stale chain quote or last-traded price is not an
                     # executable sell limit. Do not submit a guessed square-off
@@ -466,6 +669,102 @@ async def run():
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
+            if not regime_result or regime_result.get("entry_allowed") is not True:
+                Terminal.waiting(
+                    state.spot,
+                    f"NO TRADE — market regime {regime_result.get('regime', 'UNKNOWN')}: "
+                    f"{regime_result.get('reason', 'regime data unavailable')}",
+                    {"15m / 5m market regime": False, "Directional confirmation": False},
+                )
+                await asyncio.sleep(CONFIG.poll_seconds)
+                continue
+
+            # Warm the 5-minute ATR for the complete 16-contract strategy
+            # universe in batches of at most five (provider API limit). This
+            # ensures candidate ranking and EV use each contract's own premium ATR.
+            monotonic_now = time.monotonic()
+            option_quotes = list(state.options.values())
+            refresh_option_atr = (
+                monotonic_now - last_option_atr_fetch >= CONFIG.option_atr_refresh_seconds
+                or any(q.security_id and q.security_id not in option_atr_cache for q in option_quotes)
+            )
+            if refresh_option_atr:
+                session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
+                end_ms = int(datetime.now(IST).timestamp() * 1000)
+                codes = list(dict.fromkeys(q.security_id for q in option_quotes if q.security_id))
+                active_ids = set(codes)
+                option_atr_cache = {sid: item for sid, item in option_atr_cache.items() if sid in active_ids}
+                last_recorded_option_candle = {
+                    sid: stamp for sid, stamp in last_recorded_option_candle.items()
+                    if sid in active_ids
+                }
+                for offset in range(0, len(codes), 5):
+                    batch_ids = codes[offset:offset + 5]
+                    try:
+                        option_payload = await client.historical_candles(
+                            "5minute", [f"NFO_{sid}" for sid in batch_ids],
+                            int(session_open.timestamp() * 1000), end_ms,
+                        )
+                        for sid in batch_ids:
+                            candle_as_of = datetime.now(IST)
+                            option_candles = parse_candles(
+                                option_payload, sid, candle_as_of, segment="NFO", require_volume=True
+                            )
+                            last_recorded = last_recorded_option_candle.get(sid)
+                            for candle in option_candles:
+                                if last_recorded is None or candle.timestamp > last_recorded:
+                                    record_audit_event("option_premium_candle", {
+                                        "security_id": sid, "interval": "5minute",
+                                        "timestamp": candle.timestamp.isoformat(),
+                                        "open": candle.open, "high": candle.high,
+                                        "low": candle.low, "close": candle.close,
+                                        "volume": candle.volume,
+                                    })
+                                    last_recorded = candle.timestamp
+                            if last_recorded is not None:
+                                last_recorded_option_candle[sid] = last_recorded
+                            result = atr_from_payload(
+                                option_payload, sid, candle_as_of,
+                                period=CONFIG.option_atr_period, segment="NFO", require_volume=True,
+                            )
+                            option_atr_cache[sid] = {
+                                "fetched_at": time.monotonic(), "result": result,
+                            }
+                    except Exception as atr_feed_exc:
+                        for sid in batch_ids:
+                            option_atr_cache[sid] = {
+                                "fetched_at": time.monotonic(),
+                                "result": AtrResult(
+                                    False, period=CONFIG.option_atr_period,
+                                    reason=f"historical option candles unavailable: {type(atr_feed_exc).__name__}",
+                                ),
+                            }
+                last_option_atr_fetch = time.monotonic()
+
+            atr_ready_count = 0
+            for option_quote in option_quotes:
+                cached = option_atr_cache.get(option_quote.security_id)
+                result = cached["result"] if cached else AtrResult(
+                    False, period=CONFIG.option_atr_period, reason="option ATR cache missing"
+                )
+                option_quote.atr_5m = result.atr
+                option_quote.atr_ready = result.ready
+                option_quote.atr_reason = result.reason
+                option_quote.atr_bars_used = result.bars_used
+                option_quote.atr_last_candle_close = result.last_candle_close
+                if result.ready:
+                    atr_ready_count += 1
+            if refresh_option_atr:
+                record_audit_event("option_atr_universe", {
+                    "timestamp_ist": datetime.now(IST).isoformat(),
+                    "contracts": len(option_quotes),
+                    "atr_ready_contracts": atr_ready_count,
+                    "atr_period": CONFIG.option_atr_period,
+                    "atr_interval": "5minute",
+                    "atr_multiplier": CONFIG.option_atr_multiplier,
+                    "reward_risk": CONFIG.reward_risk,
+                })
+
             audit = SignalAudit()
             signal = QuantEngine.best_signal(state, CONFIG.min_net_ev, learner=learning, audit=audit)
             for candidate in audit.candidate_events:
@@ -484,6 +783,7 @@ async def run():
                 "direction": audit.phase_direction,
                 "phase_confidence": audit.phase_confidence,
                 "directional_efficiency": audit.directional_efficiency,
+                "multi_timeframe_regime": regime_result,
                 "risk_budget": CONFIG.risk_capital * CONFIG.risk_per_trade,
                 "max_daily_loss": CONFIG.max_daily_loss,
                 "max_trades": CONFIG.max_trades,
@@ -506,6 +806,17 @@ async def run():
                 })
                 Terminal.set_trade_state(execution.position, execution.closed_trades, len(execution.closed_trades) + (1 if execution.position else 0))
                 Terminal.waiting_audit(state.spot, audit, CONFIG.min_net_ev)
+                await asyncio.sleep(CONFIG.poll_seconds)
+                continue
+
+            if not option_direction_matches(signal.option_type, regime_result):
+                record_audit_event("candidate_blocked", {
+                    "symbol": signal.symbol, "security_id": signal.security_id,
+                    "stage": "market_regime_direction",
+                    "reason": "selected option direction does not match confirmed NIFTY regime",
+                    "regime": regime_result,
+                })
+                Terminal.waiting(state.spot, "Candidate rejected: option direction conflicts with the 15m/5m market regime.")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -549,9 +860,42 @@ async def run():
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
+            if signal.stop_model != "OPTION_PREMIUM_ATR" or not q.atr_ready:
+                record_audit_event("candidate_blocked", {
+                    "symbol": signal.symbol, "security_id": q.security_id,
+                    "stage": "option_premium_atr",
+                    "reason": q.atr_reason or "selected option premium ATR unavailable",
+                    "atr_period": CONFIG.option_atr_period,
+                    "atr_interval": "5minute", "bars_used": q.atr_bars_used,
+                })
+                Terminal.waiting(state.spot, "NO TRADE — selected option premium ATR is not ready.", {"Option premium ATR": False})
+                await asyncio.sleep(CONFIG.poll_seconds)
+                continue
+
+            signal.market_phase = regime_result["regime"]
+            signal.direction_bias = regime_result["direction"]
+            record_audit_event("option_atr_stop", {
+                "security_id": q.security_id, "symbol": q.symbol,
+                "entry_price": signal.entry, "option_atr": q.atr_5m,
+                "atr_period": CONFIG.option_atr_period, "atr_interval": "5minute",
+                "atr_multiplier": CONFIG.option_atr_multiplier,
+                "stop_distance": signal.entry - signal.stop,
+                "stop_price": signal.stop, "reward_risk": signal.reward_risk,
+                "target_price": signal.target,
+                "last_completed_candle_close": (
+                    q.atr_last_candle_close.isoformat()
+                    if q.atr_last_candle_close else None
+                ),
+                "market_regime": regime_result,
+                "expected_value": signal.expected_value,
+                "net_expected_value": signal.net_expected_value,
+                "target_policy": "fixed at entry at configured R multiple; no post-entry risk widening",
+            })
+
             depth_diag = ""
             depth_data = {}
             raw_depth = {}
+            micro = None
             try:
                 # market_depth() owns the documented REST/full-quote/WebSocket
                 # fallback chain. Do not issue a second duplicate fallback here.
@@ -583,6 +927,11 @@ async def run():
                 "quote_source_consistent": quote_consistent,
                 "quote_source_reason": quote_consistency_reason,
                 "quote_source_details": quote_consistency_details,
+                "sweep_score": micro.sweep_score if micro else None,
+                "absorption_score": micro.absorption_score if micro else None,
+                "liquidity_score": micro.liquidity_score if micro else None,
+                "imbalance": micro.imbalance if micro else None,
+                "buy_pressure": micro.buy_pressure if micro else None,
             })
             record_audit_event("quote_source_consistency", {
                 "security_id": q.security_id,
@@ -639,13 +988,12 @@ async def run():
                 continue
 
             signal.entry = q.ask
-            try:
-                signal.stop, signal.target = calculate_stop_target(signal.entry, state.spot)
-            except ValueError as exc:
-                Terminal.waiting(state.spot, f"Candidate rejected: invalid entry/stop/target levels ({exc})", checks)
-                await asyncio.sleep(CONFIG.poll_seconds)
-                continue
-            signal.reason += f" | depth={micro_reason}"
+            # The mathematical engine already calculated stop/target and EV
+            # from this selected contract's completed 5-minute premium ATR.
+            signal.reason += (
+                f" | regime={regime_result['regime']} | option ATR14(5m)={signal.atr_value:.2f} "
+                f"| stop={signal.stop:.2f} target={signal.target:.2f} | depth={micro_reason}"
+            )
 
             lot_size = await client.contract_lot_size(expiry, signal.strike, signal.option_type, signal.security_id)
             if lot_size <= 0:
@@ -678,6 +1026,14 @@ async def run():
                 acceptance_event,
                 {
                 "execution_block_reason": execution_block_reason or None,
+                "persistent_kill_switch_enabled": entry_kill_enabled,
+                "paper_valuation_hold_override": bool(
+                    entry_kill_enabled
+                    and CONFIG.mode == "PAPER"
+                    and not CONFIG.live_enabled()
+                    and is_paper_valuation_hold(entry_kill_reason)
+                    and not monitor_only
+                ),
                 "security_id": signal.security_id,
                 "symbol": signal.symbol,
                 "option_type": signal.option_type,
@@ -716,6 +1072,12 @@ async def run():
                 "quote_source_consistent": quote_consistent,
                 "quote_source_details": quote_consistency_details,
                 "depth_levels": len(raw_depth.get("market_depth", {}).get("depth", [])),
+                "option_atr": signal.atr_value,
+                "atr_period": signal.atr_period,
+                "atr_interval": signal.atr_interval,
+                "stop_model": signal.stop_model,
+                "reward_risk": signal.reward_risk,
+                "market_regime": regime_result,
             })
 
             if execution_block_reason:

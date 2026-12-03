@@ -41,6 +41,8 @@ def test_paper_entry_and_exit_emit_explicit_simulated_order_audit(monkeypatch, i
             "Greeks available": True, "Positive net EV": True,
             "Spread within limit": True, "Entry phase": True, "Direction aligned": True,
             "Microstructure confirmation": True,
+            "Liquidity / spread": True, "Option quote freshness": True,
+            "Quote source consistency": True, "Risk / session": True,
         },
         score_components={"edge": 8.5},
         market_phase="BREAKOUT",

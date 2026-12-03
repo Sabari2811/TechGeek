@@ -62,6 +62,15 @@ def replay_position_quotes(path: str | Path) -> list[PositionReplay]:
     events = load_audit_events(path)
     quotes = [event for event in events
               if event.get("event_type") == "position_quote"]
+    regime_reversals: dict[tuple[str, str], dict] = {}
+    for event in events:
+        if event.get("event_type") != "position_regime_reversal":
+            continue
+        payload = event.get("payload", {})
+        key = (str(payload.get("security_id") or ""),
+               str(payload.get("opened_at") or ""))
+        if key[0] and key[1]:
+            regime_reversals[key] = event
     groups: dict[tuple[str, str], list[dict]] = {}
     for event in quotes:
         payload = event["payload"]
@@ -97,6 +106,11 @@ def replay_position_quotes(path: str | Path) -> list[PositionReplay]:
         )
         for event in rows:
             payload = event["payload"]
+            if payload.get("quote_stale") is True:
+                result.data_warnings.append(
+                    f"line {event.get('_line_number')}: stale quote ignored"
+                )
+                continue
             ltp = _finite_positive(payload.get("ltp"))
             bid = _finite_positive(payload.get("bid"))
             if ltp is None or bid is None:
@@ -111,9 +125,14 @@ def replay_position_quotes(path: str | Path) -> list[PositionReplay]:
             result.last_quote_at = stamp
             if result.exit_reason != "OPEN_AT_END_OF_CAPTURE":
                 continue
-            if not entry or not stop or not target or quantity <= 0:
+            # position_quote carries the current one-way ATR trail. Accept only
+            # non-decreasing stop updates; a later event may never widen risk.
+            event_stop = _finite_positive(payload.get("stop_price"))
+            if event_stop is not None and event_stop >= result.stop_price:
+                result.stop_price = event_stop
+            if not entry or not result.stop_price or not target or quantity <= 0:
                 continue
-            if ltp <= stop:
+            if ltp <= result.stop_price:
                 result.exit_reason = "STOP_TRIGGER_OBSERVED"
                 result.exit_price = bid
                 result.pnl_is_realized = False
@@ -122,6 +141,18 @@ def replay_position_quotes(path: str | Path) -> list[PositionReplay]:
                 result.exit_price = bid
                 result.pnl_is_realized = False
 
+        if result.exit_reason == "OPEN_AT_END_OF_CAPTURE":
+            reversal = regime_reversals.get((security_id, opened_at))
+            if reversal:
+                reversal_payload = reversal.get("payload", {})
+                reversal_price = _finite_positive(reversal_payload.get("exit_price"))
+                if reversal_price is not None:
+                    result.exit_reason = "REGIME_REVERSAL_OBSERVED"
+                    result.exit_price = reversal_price
+                    result.pnl_is_realized = False
+                    result.data_warnings.append(
+                        "regime-reversal exit observed; recorded quote basis is not a broker-confirmed fill"
+                    )
         if entry and result.exit_price > 0 and quantity > 0:
             result.gross_pnl = (result.exit_price - entry) * quantity
         elif entry and quantity > 0 and result.quote_count:

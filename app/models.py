@@ -22,6 +22,11 @@ class OptionQuote:
     vega: float = 0.0
     lot_size: int = 1
     observed_at: Optional[datetime] = None
+    atr_5m: float = 0.0
+    atr_ready: bool = False
+    atr_reason: str = "not loaded"
+    atr_bars_used: int = 0
+    atr_last_candle_close: Optional[datetime] = None
 
     @property
     def oi_change(self) -> float:
@@ -47,6 +52,10 @@ class MarketState:
     spot_history: list[float] = field(default_factory=list)
     spot_observations: list[tuple[datetime, float]] = field(default_factory=list)
     last_tick_epoch_ms: int = 0
+    market_regime: str = "UNKNOWN"
+    market_regime_direction: str = "NEUTRAL"
+    market_regime_confidence: float = 0.0
+    market_regime_entry_allowed: bool = False
 
     def set_spot(self, price: float, timestamp: datetime) -> None:
         if price > 0:
@@ -111,7 +120,7 @@ class SignalAudit:
             return "SIGNAL_READY"
         if self.total_options == 0:
             return "NO_OPTION_CONTRACTS"
-        if self.phase not in {"EARLY_CONFIRMATION", "BREAKOUT"}:
+        if self.phase not in {"EARLY_CONFIRMATION", "BREAKOUT", "BULLISH_TREND", "BEARISH_TREND", "BULLISH_BREAKOUT", "BEARISH_BREAKDOWN"}:
             return "MARKET_PHASE"
         if self.rejected:
             return max(self.rejected.items(), key=lambda item: item[1])[0]
@@ -139,6 +148,11 @@ class TradeSignal:
     score_components: Dict[str, float] = field(default_factory=dict)
     market_phase: str = "UNKNOWN"
     direction_bias: str = "NEUTRAL"
+    stop_model: str = "LEGACY"
+    atr_value: float = 0.0
+    atr_period: int = 0
+    atr_interval: str = ""
+    reward_risk: float = 1.8
 
 
 @dataclass
@@ -159,10 +173,16 @@ class Position:
     exit_filled_quantity: int = 0
     exit_proceeds: float = 0.0
     exit_order_count: int = 0
+    high_water_mark: float = 0.0
+    current_atr: float = 0.0
 
     def __post_init__(self) -> None:
         if self.initial_quantity <= 0:
             self.initial_quantity = self.quantity
+        if self.high_water_mark <= 0:
+            self.high_water_mark = max(self.entry_price, self.current_price)
+        if self.current_atr <= 0 and self.signal.atr_value > 0:
+            self.current_atr = self.signal.atr_value
 
     @property
     def unrealized_pnl(self) -> float:

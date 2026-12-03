@@ -435,6 +435,8 @@ No live order routing was enabled or used during these changes.
 
 ## Premium ATR and liquidity-cluster review — 2026-12-02
 
+> The findings and 1-minute ATR proposal in this historical review describe the pre-implementation baseline. The later implementation section below supersedes them with the verified 5-minute OHLC pipeline and 14-period Wilder ATR.
+
 - User selected an ATR-based stop calculated from the selected option contract's own premium history. Do not use NIFTY spot ATR or the current spot-derived stop distance for this policy.
 - Current `MarketState` stores only NIFTY spot observations; `OptionQuote` is a single option-chain snapshot with LTP/bid/ask and local observation time. There is no per-contract option OHLC history or candle API wired into `IndstocksClient`. Therefore a genuine ATR stop cannot yet be calculated safely from current persisted inputs.
 - Implementation prerequisite: verify an official historical/intraday candle source for the exact option security ID, or build time-bucketed option OHLC bars from continuous LTP observations. If aggregating, mark incomplete/gapped bars and block ATR-based entries until the selected contract has sufficient valid completed bars. A reasonable proposed baseline to confirm is 14 completed 1-minute bars with a 1.5 ATR stop multiplier; retain the existing 1.8R target only after the stop methodology and sizing are consistently applied.
@@ -442,3 +444,37 @@ No live order routing was enabled or used during these changes.
 - No current implementation was found for swing-high/low liquidity pools, equal-high/equal-low clusters, stop-run/reclaim detection, gamma walls, max pain, or strike-level OI walls. Hidden stop orders are not directly observable in public market depth; any future zones must be labelled as inferred liquidity concentrations, not exact resting stop inventory.
 - Do not add overlapping indicators yet. First expose and validate existing sweep/absorption diagnostics in post-market reports, then decide whether a dedicated liquidity-pool detector is justified by evidence.
 - No strategy logic, risk settings, or trade state was changed as part of this review.
+
+
+## 2026-12-02 — Intraday option-premium ATR and multi-timeframe regime engine (implementation branch; validation pending)
+
+- Added the INDstocks historical OHLCV client for the documented `/market/historical/{interval}` endpoint. Requests use `scrip-codes` (maximum five per call), millisecond request timestamps, and validate the provider's `success=true` response.
+- Added strict completed-candle parsing for current-session 5-minute bars. Incomplete candles, malformed OHLC, duplicate timestamps and bars outside the 09:15–15:30 IST session are excluded.
+- Added 14-period Wilder ATR on each selected option contract's own 5-minute premium candles. The calculation requires at least 14 consecutive completed bars; gaps restart the valid run and insufficient history blocks candidate selection. No NIFTY spot ATR or point-sampled quote substitute is used.
+- The full 16-contract option universe is warmed in provider-compliant batches of five, cached for 60 seconds, and passed into mathematical candidate evaluation. Stop distance is 1.5 × selected-contract ATR; target is fixed at 1.8R from the executable ask. Candidate EV and risk sizing use these ATR-derived levels.
+- Initial stop is 1.5 × ATR and the target is fixed at 1.8R at entry; both are rounded to the NFO option tick size (₹0.05). A one-way premium ATR trailing stop is also implemented: it follows the option premium high-water mark, rounds upward to tick size, and can only raise the stop, never widen initial risk; it is capped one tick below the fixed target.
+- Added NIFTY 15-minute structure (aggregated only from three complete, contiguous 5-minute bars) plus 5-minute momentum classification. This regime is now the authoritative phase/direction gate inside the mathematical engine: only confirmed bullish trend/breakout permits CE entries; only confirmed bearish trend/breakdown permits PE entries. Accumulation, distribution, divergence, range, transition, gaps and unavailable data are non-entry states. A confirmed opposite regime exits an open option position using its fresh bid (or explicitly labelled LTP estimate in PAPER mode).
+- Added execution-boundary checks for ATR model integrity and persisted ATR metadata with open PAPER position state.
+- Exposed market-regime, ATR and existing order-book sweep/absorption/liquidity diagnostics in audit evidence and daily reports. Existing sweep score remains a quote-depletion/repricing proxy; it is not proof of hidden stop orders. No separate stop-cluster/gamma/OI-wall detector was added.
+- Added timestamped OHLC audit capture for each option contract and NIFTY regime input. Post-market replay reconstructs ATR and regime using only candles both completed and recorded by each snapshot time, preventing look-ahead. Added unit coverage for Wilder ATR, candle completeness, gap handling, 15-minute aggregation, bullish/bearish regime alignment, stop/target arithmetic and one-way trailing-stop safety.
+- Because ATR requires 14 completed 5-minute bars from the current session, the earliest normal entry is after 10:25 IST (assuming all bars are present); this deliberately avoids using prior-session gaps or fabricated quote samples. If any required candle is missing, the latest contiguous run is too short, or provider history is unavailable, the candidate is blocked.
+- This branch is based on PR #46 head `a63bce7b04c2162de8a800944fa532939214f163`; PR #46 remains a prerequisite. Run CI and local Windows tests before any merge. No app startup, live broker routing, deployment, merge or persistent trading-state changes were performed.
+
+
+## 2026-12-03 — PAPER entry permission under historical valuation hold
+
+- User clarified that a valid, fully checked strategy signal should be allowed to create a simulated PAPER position; the persistent safety lock must not silently turn all PAPER signal handling into monitor-only mode for this one known historical reason.
+- Added a narrow, exact-reason exception for `HOLD: mandatory mathematical valuation gate bypass detected`. It applies only when mode is PAPER and live routing is disabled. The persistent kill-switch file remains ON and is not edited or cleared.
+- The execution boundary independently revalidates all mandatory mathematical/strategy checklist items. The PAPER exception also rechecks the order journal; any unresolved order intent continues to block entry. Startup monitor-only and PAPER-position persistence/recovery holds remain blocking.
+- Unknown, unreadable, corrupt, operator, unresolved-order, and persistence-related kill-switch reasons remain fail-closed. The terminal banner distinguishes the narrow PAPER-only validated-entry exception from a full startup hold.
+- Market-regime policy is unchanged: accumulation, distribution, range, transition, divergence and unavailable regimes remain non-entry states; only confirmed aligned trend/breakout candidates can proceed.
+- Real-money broker order routing is hard-disabled in configuration; setting `TRADING_MODE=LIVE` or `ENABLE_LIVE_TRADING=YES` cannot enable it. Startup remains PAPER-only.
+- Added tests for the exact-reason override, unresolved journal blocking, unknown-reason blocking, trader audit policy and permanent live-routing disablement. CI and Windows-local tests are pending. No local app startup, campaign/position/journal/kill-switch mutation, deployment or merge was performed.
+
+
+## 2026-12-03 — PR #47 CI repair and validation update
+
+- PR #48 has been merged into the ATR/regime feature branch. Its PAPER-only historical valuation-hold exception keeps the persistent kill switch ON and only permits the exact legacy valuation-hold reason to pass through when the application is in PAPER mode, startup is not monitor-only, and the order journal is clear. The execution boundary independently validates all required checks.
+- The first integrated CI run exposed five stale test assumptions: fixtures omitted the newly mandatory quote/liquidity/microstructure/risk checks, and one legacy test expected non-PAPER execution to create a simulated position. Updated those fixtures and changed the non-PAPER test to assert rejection, matching the permanent PAPER-only execution boundary.
+- Latest GitHub Actions run for the updated PR #47 head passed: 253 tests on each of Python 3.11, 3.12 and 3.14; compilation and dependency installation also passed.
+- Windows-local validation remains outstanding. Do not merge PR #47 or start the application until the user runs the Windows test suite against the updated feature branch and confirms the result. No live routing, kill-switch state, position state, order journal or campaign files were modified.

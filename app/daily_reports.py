@@ -73,6 +73,19 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
     micro = [e for e in events if e.get("event_type") == "microstructure_check"]
     candidate_evaluations = [e for e in events if e.get("event_type") == "candidate_evaluations"]
     quote_consistency = [e for e in events if e.get("event_type") == "quote_source_consistency"]
+    market_regimes = [e for e in events if e.get("event_type") == "market_regime"]
+    regime_reversal_exits = [e for e in events if e.get("event_type") == "position_regime_reversal"]
+    option_atr_stops = [e for e in events if e.get("event_type") == "option_atr_stop"]
+    option_atr_universe = [e for e in events if e.get("event_type") == "option_atr_universe"]
+    option_premium_candles = [e for e in events if e.get("event_type") == "option_premium_candle"]
+    nifty_regime_candles = [e for e in events if e.get("event_type") == "nifty_regime_candle"]
+    micro_payloads = [e.get("payload", {}) for e in micro]
+    sweep_values = [float(p["sweep_score"]) for p in micro_payloads
+                    if isinstance(p.get("sweep_score"), (int, float))]
+    absorption_values = [float(p["absorption_score"]) for p in micro_payloads
+                          if isinstance(p.get("absorption_score"), (int, float))]
+    liquidity_values = [float(p["liquidity_score"]) for p in micro_payloads
+                        if isinstance(p.get("liquidity_score"), (int, float))]
     candidate_count = sum(
         int(e.get("payload", {}).get("candidate_count", 0) or 0)
         for e in candidate_evaluations
@@ -120,6 +133,15 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
             "quote_source_consistency_checks": len(quote_consistency),
             "quote_source_mismatches": quote_mismatches,
             "microstructure_checks": len(micro),
+            "microstructure_sweep_score_mean": (sum(sweep_values) / len(sweep_values)) if sweep_values else None,
+            "microstructure_absorption_score_mean": (sum(absorption_values) / len(absorption_values)) if absorption_values else None,
+            "microstructure_liquidity_score_mean": (sum(liquidity_values) / len(liquidity_values)) if liquidity_values else None,
+            "market_regime_observations": len(market_regimes),
+            "regime_reversal_exits": len(regime_reversal_exits),
+            "option_atr_stop_calculations": len(option_atr_stops),
+            "option_atr_universe_snapshots": len(option_atr_universe),
+            "option_premium_candle_records": len(option_premium_candles),
+            "nifty_regime_candle_records": len(nifty_regime_candles),
             "option_chain_snapshots": len(chain_records),
             "recorded_session_ledger_pnl": realized,
             "gross_pnl": realized,
@@ -134,6 +156,18 @@ def build_daily_report(day: date, include_raw: bool = True) -> dict:
         "accepted_candidates": [_redact(e) for e in accepted],
         "rejection_decisions": [_redact(e) for e in rejected],
         "microstructure_evidence": [_redact(e) for e in micro],
+        "microstructure_diagnostics_summary": {
+            "sweep_score_mean": (sum(sweep_values) / len(sweep_values)) if sweep_values else None,
+            "absorption_score_mean": (sum(absorption_values) / len(absorption_values)) if absorption_values else None,
+            "liquidity_score_mean": (sum(liquidity_values) / len(liquidity_values)) if liquidity_values else None,
+            "interpretation": "sweep_score is a quote-depletion/repricing proxy, not observed hidden stop orders",
+        },
+        "market_regime_evidence": [_redact(e) for e in market_regimes],
+        "regime_reversal_exits": [_redact(e) for e in regime_reversal_exits],
+        "option_atr_stops": [_redact(e) for e in option_atr_stops],
+        "option_atr_universe": [_redact(e) for e in option_atr_universe],
+        "option_premium_candle_evidence": [_redact(e) for e in option_premium_candles],
+        "nifty_regime_candle_evidence": [_redact(e) for e in nifty_regime_candles],
         "candidate_evaluations": [_redact(e) for e in candidate_evaluations],
         "quote_source_consistency": [_redact(e) for e in quote_consistency],
         "warnings": warnings,
@@ -171,6 +205,9 @@ def write_daily_report(day: date) -> dict:
         f"- Rejection/block events: {report['summary']['signal_rejection_and_candidate_block_events']}",
         f"- Quote-source mismatches: {report['summary']['quote_source_mismatches']}",
         f"- Option-chain snapshots: {report['summary']['option_chain_snapshots']}",
+        f"- Multi-timeframe regime observations: {report['summary']['market_regime_observations']}",
+        f"- ATR stop calculations: {report['summary']['option_atr_stop_calculations']}",
+        f"- Microstructure checks: {report['summary']['microstructure_checks']}",
         "",
         "## Trade ledger",
     ]

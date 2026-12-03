@@ -28,6 +28,33 @@ class IndstocksClient:
             raise RuntimeError(payload)
         return payload["data"]
 
+    async def historical_candles(self, interval: str, scrip_codes: list[str],
+                                 start_time_ms: int, end_time_ms: int) -> dict:
+        """Fetch documented historical OHLCV candles for up to five instruments."""
+        allowed = {"1minute", "2minute", "3minute", "4minute", "5minute", "10minute",
+                   "15minute", "30minute", "60minute", "120minute", "180minute", "240minute",
+                   "1day", "1week", "1month"}
+        if interval not in allowed:
+            raise ValueError("unsupported historical candle interval")
+        codes = [str(code).strip() for code in scrip_codes if str(code).strip()]
+        if not codes or len(codes) > 5 or len(set(codes)) != len(codes):
+            raise ValueError("historical candles require 1-5 unique scrip codes")
+        if (not isinstance(start_time_ms, int) or not isinstance(end_time_ms, int)
+                or start_time_ms <= 0 or end_time_ms <= start_time_ms):
+            raise ValueError("historical candle window must be positive and increasing")
+        response = await self.http.get(f"/market/historical/{interval}", params={
+            "scrip-codes": ",".join(codes),
+            "start_time": start_time_ms,
+            "end_time": end_time_ms,
+        })
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("success") is not True:
+            raise RuntimeError("historical candle response did not report success=true")
+        if not isinstance(payload.get("data"), dict):
+            raise RuntimeError("historical candle response data is malformed")
+        return payload
+
 
     async def live_quote(self, security_id: str) -> dict:
         """Fetch a fresh full quote for an open position.

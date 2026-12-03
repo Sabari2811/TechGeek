@@ -154,6 +154,11 @@ def _position_to_dict(position) -> dict:
             "score_components": signal.score_components,
             "market_phase": signal.market_phase,
             "direction_bias": signal.direction_bias,
+            "stop_model": signal.stop_model,
+            "atr_value": signal.atr_value,
+            "atr_period": signal.atr_period,
+            "atr_interval": signal.atr_interval,
+            "reward_risk": signal.reward_risk,
         },
         "entry_price": position.entry_price,
         "quantity": position.quantity,
@@ -162,6 +167,8 @@ def _position_to_dict(position) -> dict:
         "exit_filled_quantity": position.exit_filled_quantity,
         "exit_proceeds": position.exit_proceeds,
         "exit_order_count": position.exit_order_count,
+        "high_water_mark": position.high_water_mark,
+        "current_atr": position.current_atr,
         "exit_reason": position.exit_reason,
     }
 
@@ -204,6 +211,11 @@ def _dict_to_position(payload: object, today: date):
             score_components=dict(raw.get("score_components", {})),
             market_phase=str(raw.get("market_phase", "UNKNOWN")),
             direction_bias=str(raw.get("direction_bias", "NEUTRAL")),
+            stop_model=str(raw.get("stop_model", "LEGACY")),
+            atr_value=float(raw.get("atr_value", 0.0)),
+            atr_period=int(raw.get("atr_period", 0)),
+            atr_interval=str(raw.get("atr_interval", "")),
+            reward_risk=float(raw.get("reward_risk", 1.8)),
         )
         position = Position(
             signal=signal,
@@ -215,6 +227,8 @@ def _dict_to_position(payload: object, today: date):
             exit_filled_quantity=int(payload.get("exit_filled_quantity", 0)),
             exit_proceeds=float(payload.get("exit_proceeds", 0.0)),
             exit_order_count=int(payload.get("exit_order_count", 0)),
+            high_water_mark=float(payload.get("high_water_mark", payload.get("entry_price", 0.0))),
+            current_atr=float(payload.get("current_atr", raw.get("atr_value", 0.0))),
             exit_reason=str(payload.get("exit_reason", "")),
             quote_stale=True,
             quote_source="restart_restore",
@@ -224,6 +238,7 @@ def _dict_to_position(payload: object, today: date):
 
     numeric = (
         position.entry_price, signal.entry, signal.stop, signal.target,
+        position.high_water_mark, position.current_atr,
         signal.fair_value, signal.expected_value, signal.net_expected_value,
         signal.probability, signal.score, position.exit_proceeds, signal.strike,
     )
@@ -241,6 +256,8 @@ def _dict_to_position(payload: object, today: date):
         or position.exit_filled_quantity + position.quantity != position.initial_quantity
         or position.exit_filled_quantity < 0
         or position.exit_proceeds < 0
+        or position.high_water_mark < position.entry_price
+        or position.current_atr < 0
         or position.exit_order_count < 0
         or (position.exit_filled_quantity == 0 and position.exit_proceeds != 0)
         or (position.exit_filled_quantity > 0 and position.exit_proceeds <= 0)

@@ -1,13 +1,18 @@
 import asyncio
+import math
 import uuid
 from datetime import datetime
 
 from .config import CONFIG, IST
 from .models import Position, TradeRecord, TradeSignal
 from .market import IndstocksClient
-from .kill_switch import status as kill_switch_status, set_enabled as set_kill_switch
+from .kill_switch import (
+    status as kill_switch_status,
+    set_enabled as set_kill_switch,
+    is_paper_valuation_hold,
+)
 from .raw_data import record_audit_event
-from .order_journal import record_order_event
+from .order_journal import record_order_event, unresolved_orders
 from .paper_journal import record_paper_trade_event
 from .session_state import save_open_position, clear_open_position
 
@@ -168,8 +173,20 @@ class ExecutionEngine:
             "Spread within limit",
             "Entry phase",
             "Direction aligned",
+            "Liquidity / spread",
+            "Option quote freshness",
+            "Quote source consistency",
+            "Microstructure confirmation",
+            "Risk / session",
         )
         checks = signal.checks or {}
+        if signal.stop_model == "OPTION_PREMIUM_ATR":
+            required = required + ("Option premium ATR",)
+            if (not isinstance(signal.atr_value, (int, float))
+                    or not math.isfinite(signal.atr_value) or signal.atr_value <= 0
+                    or signal.atr_period != 14 or signal.atr_interval != "5minute"
+                    or not (0 < signal.stop < signal.entry < signal.target)):
+                raise RuntimeError("Entry blocked: invalid option-premium ATR stop model")
         failed = [name for name in required if checks.get(name) is not True]
         if failed:
             raise RuntimeError(
@@ -178,9 +195,25 @@ class ExecutionEngine:
             )
 
     async def enter(self, signal: TradeSignal, quantity: int) -> Position:
+        if CONFIG.mode != "PAPER" or CONFIG.live_enabled():
+            raise RuntimeError("Entry blocked: this application permits PAPER simulation only; broker routing is disabled")
         kill_enabled, kill_reason = kill_switch_status()
-        if kill_enabled:
+        paper_valuation_override = (
+            kill_enabled
+            and CONFIG.mode == "PAPER"
+            and not CONFIG.live_enabled()
+            and is_paper_valuation_hold(kill_reason)
+        )
+        if kill_enabled and not paper_valuation_override:
             raise RuntimeError(f"Entry blocked by persistent kill switch: {kill_reason}")
+        if paper_valuation_override:
+            # The override is deliberately narrow: unresolved broker-order
+            # intents still block PAPER entries, and no broker order is sent.
+            unresolved = unresolved_orders()
+            if unresolved:
+                raise RuntimeError(
+                    "Entry blocked: unresolved order journal remains under PAPER valuation-hold override"
+                )
         if self.position is not None:
             raise RuntimeError("Cannot enter: a position is already open")
         if quantity <= 0:
@@ -231,6 +264,9 @@ class ExecutionEngine:
                 "score": signal.score, "score_components": signal.score_components,
                 "checks": signal.checks, "signal_reason": signal.reason,
                 "market_phase": signal.market_phase, "direction_bias": signal.direction_bias,
+                "stop_model": signal.stop_model, "option_atr": signal.atr_value,
+                "atr_period": signal.atr_period, "atr_interval": signal.atr_interval,
+                "reward_risk": signal.reward_risk,
                 "position_opened_at": self.position.opened_at.isoformat(),
             })
             record_audit_event("paper_order_simulated", {
@@ -249,6 +285,11 @@ class ExecutionEngine:
                 "position_opened_at": self.position.opened_at.isoformat(),
                 "stop_price": signal.stop,
                 "target_price": signal.target,
+                "stop_model": signal.stop_model,
+                "option_atr": signal.atr_value,
+                "atr_period": signal.atr_period,
+                "atr_interval": signal.atr_interval,
+                "reward_risk": signal.reward_risk,
                 "probability": signal.probability,
                 "fair_value": signal.fair_value,
                 "expected_value": signal.expected_value,
@@ -272,6 +313,11 @@ class ExecutionEngine:
             "position_opened_at": self.position.opened_at.isoformat(),
             "stop_price": signal.stop,
             "target_price": signal.target,
+            "stop_model": signal.stop_model,
+            "option_atr": signal.atr_value,
+            "atr_period": signal.atr_period,
+            "atr_interval": signal.atr_interval,
+            "reward_risk": signal.reward_risk,
             "mode": CONFIG.mode,
         })
         return self.position

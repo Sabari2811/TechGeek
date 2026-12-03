@@ -1,6 +1,8 @@
 import asyncio
 from datetime import datetime
 
+import pytest
+
 import app.execution as execution_module
 import app.kill_switch as kill_switch
 import app.session_state as session_state
@@ -35,6 +37,9 @@ def make_signal():
             "IV / RV data": True, "OI activity": True, "Volume activity": True,
             "Greeks available": True, "Positive net EV": True,
             "Spread within limit": True, "Entry phase": True, "Direction aligned": True,
+            "Liquidity / spread": True, "Option quote freshness": True,
+            "Quote source consistency": True, "Microstructure confirmation": True,
+            "Risk / session": True,
         },
     )
 
@@ -99,7 +104,7 @@ def test_non_paper_mode_does_not_write_paper_position_state(tmp_path, monkeypatc
     )
     engine = ExecutionEngine(NoBrokerOrders())
 
-    position = asyncio.run(engine.enter(make_signal(), 65))
+    with pytest.raises(RuntimeError, match="PAPER simulation only"):
+        asyncio.run(engine.enter(make_signal(), 65))
 
-    assert position is not None
     assert not (tmp_path / "open_position.json").exists()

@@ -149,3 +149,66 @@ def test_reconcile_labels_paper_events_as_simulated(tmp_path):
 
     result = reconcile_recorded_fills(audit)[0]
     assert result["classification"] == "PAPER_SIMULATED_FILL"
+
+
+def test_replay_applies_one_way_atr_trailing_stop_updates(tmp_path):
+    audit = tmp_path / "audit.jsonl"
+    common = {
+        "security_id": "42", "symbol": "NIFTY26OCT25000CE",
+        "opened_at": "2026-10-22T10:00:00+05:30",
+        "quantity": 65, "entry_price": 100, "stop_price": 90, "target_price": 118,
+    }
+    rows = [
+        _event("2026-10-22T10:00:01+05:30", "position_quote",
+               {**common, "ltp": 110, "bid": 109.5}),
+        _event("2026-10-22T10:05:01+05:30", "position_quote",
+               {**common, "stop_price": 105, "ltp": 104, "bid": 103.5}),
+        _event("2026-10-22T10:05:02+05:30", "position_quote",
+               {**common, "stop_price": 102, "ltp": 101, "bid": 100.5}),
+    ]
+    audit.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+
+    result = replay_position_quotes(audit)[0]
+
+    assert result.exit_reason == "STOP_TRIGGER_OBSERVED"
+    assert result.stop_price == 105
+    assert result.exit_price == 103.5
+
+
+def test_replay_ignores_stale_position_quotes(tmp_path):
+    audit = tmp_path / "audit.jsonl"
+    payload = {
+        "security_id": "42", "symbol": "OPT", "opened_at": "open-time",
+        "quantity": 10, "entry_price": 100, "stop_price": 90, "target_price": 120,
+        "ltp": 80, "bid": 79, "quote_stale": True,
+    }
+    audit.write_text(json.dumps(_event("2026-10-22T10:00:00+05:30", "position_quote", payload)))
+    result = replay_position_quotes(audit)[0]
+    assert result.quote_count == 0
+    assert result.exit_reason == "OPEN_AT_END_OF_CAPTURE"
+    assert any("stale quote ignored" in warning for warning in result.data_warnings)
+
+
+def test_replay_recognizes_confirmed_regime_reversal_exit(tmp_path):
+    audit = tmp_path / "audit.jsonl"
+    common = {
+        "security_id": "42", "symbol": "OPT", "opened_at": "2026-10-22T10:00:00+05:30",
+        "quantity": 65, "entry_price": 100, "stop_price": 90, "target_price": 118,
+    }
+    rows = [
+        _event("2026-10-22T10:00:01+05:30", "position_quote",
+               {**common, "ltp": 100, "bid": 99.5}),
+        _event("2026-10-22T10:05:00+05:30", "position_regime_reversal", {
+            "security_id": "42", "symbol": "OPT",
+            "opened_at": common["opened_at"], "quantity": 65,
+            "exit_price": 95.0, "exit_price_basis": "BID",
+            "reason": "confirmed opposing NIFTY regime",
+        }),
+    ]
+    audit.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+
+    result = replay_position_quotes(audit)[0]
+
+    assert result.exit_reason == "REGIME_REVERSAL_OBSERVED"
+    assert result.exit_price == 95.0
+    assert result.pnl_is_realized is False

@@ -4,6 +4,7 @@ from datetime import datetime, time
 from zoneinfo import ZoneInfo
 from .config import CONFIG
 from .models import MarketState, OptionQuote, TradeSignal, SignalAudit
+from .risk import calculate_atr_stop_target
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -426,12 +427,24 @@ class QuantEngine:
 
     @classmethod
     def evaluate_diagnostic(cls, state: MarketState, q: OptionQuote, risk_per_share: float,
-                            target_multiple: float = 1.8, learner=None,
+                            target_multiple: float | None = None, learner=None,
                             as_of: datetime | None = None) -> tuple[TradeSignal | None, str, dict]:
         as_of = cls._normalize_as_of(as_of or state.timestamp)
+        target_multiple = CONFIG.reward_risk if target_multiple is None else target_multiple
         metrics = cls.phase_metrics(state)
-        phase, direction, phase_confidence = cls.market_phase(state)
-        metrics.update({"phase": phase, "direction": direction, "phase_confidence": phase_confidence})
+        if state.market_regime != "UNKNOWN":
+            phase = state.market_regime
+            direction = state.market_regime_direction
+            phase_confidence = state.market_regime_confidence
+            regime_entry_allowed = state.market_regime_entry_allowed is True
+        else:
+            phase, direction, phase_confidence = cls.market_phase(state)
+            regime_entry_allowed = phase in {"EARLY_CONFIRMATION", "BREAKOUT"}
+        metrics.update({
+            "phase": phase, "direction": direction,
+            "phase_confidence": phase_confidence,
+            "regime_entry_allowed": regime_entry_allowed,
+        })
         gates: dict[str, bool] = {}
 
         def reject(gate: str, reason: str, extra: dict | None = None):
@@ -461,7 +474,7 @@ class QuantEngine:
         # Hard market-regime gates run before fair value, probability and EV.
         # This makes the audit truthful: no mathematical edge is evaluated while
         # the market is still in accumulation or moving against the option side.
-        if phase not in {"EARLY_CONFIRMATION", "BREAKOUT"}:
+        if not regime_entry_allowed:
             return reject("market_phase", "MARKET_PHASE_WAIT")
         passed("market_phase")
 
@@ -510,9 +523,20 @@ class QuantEngine:
                           {"probability": probability, "fair": fair, "mispricing": mispricing})
         passed("probability_threshold")
 
-        entry = q.ask
-        stop = max(entry * 0.75, entry - risk_per_share)
-        target = entry + (entry - stop) * target_multiple
+        if not q.atr_ready or not math.isfinite(q.atr_5m) or q.atr_5m <= 0:
+            return reject("option_premium_atr", "OPTION_ATR_NOT_READY", {
+                "atr": q.atr_5m, "atr_bars_used": q.atr_bars_used,
+                "atr_reason": q.atr_reason,
+            })
+        try:
+            entry = q.ask
+            stop, target = calculate_atr_stop_target(
+                entry, q.atr_5m, CONFIG.option_atr_multiplier, target_multiple
+            )
+        except ValueError as atr_exc:
+            return reject("option_premium_atr", "OPTION_ATR_INVALID", {
+                "atr": q.atr_5m, "atr_reason": str(atr_exc),
+            })
         ev, net_ev = cls.executable_entry_ev(probability, entry, stop, target, q.spread)
         metrics.update({
             "probability": probability,
@@ -520,6 +544,11 @@ class QuantEngine:
             "mispricing": mispricing,
             "entry_price_basis": "ASK",
             "entry_price": entry,
+            "option_atr_5m": q.atr_5m,
+            "option_atr_period": CONFIG.option_atr_period,
+            "option_atr_bars_used": q.atr_bars_used,
+            "stop_model": "OPTION_PREMIUM_ATR",
+            "atr_multiplier": CONFIG.option_atr_multiplier,
             "stop_price": stop,
             "target_price": target,
             "expected_value": ev,
@@ -541,8 +570,9 @@ class QuantEngine:
             "Greeks available": abs(q.delta) > 0 or abs(q.gamma) > 0,
             "Positive net EV": net_ev >= 0,
             "Spread within limit": q.spread_pct <= CONFIG.max_spread_pct,
-            "Entry phase": phase in {"EARLY_CONFIRMATION", "BREAKOUT"},
+            "Entry phase": regime_entry_allowed,
             "Direction aligned": direction == "NEUTRAL" or direction == aligned,
+            "Option premium ATR": q.atr_ready and q.atr_5m > 0,
         }
         # Every item displayed in the entry checklist is a mandatory gate.
         # Keep the existing formulas/thresholds; fail closed if any check is false.
@@ -558,6 +588,7 @@ class QuantEngine:
             "Spread within limit": ("spread_within_limit", "SPREAD_TOO_WIDE"),
             "Entry phase": ("entry_phase", "MARKET_PHASE_WAIT"),
             "Direction aligned": ("direction_aligned", "DIRECTION_MISMATCH"),
+            "Option premium ATR": ("option_premium_atr", "OPTION_ATR_NOT_READY"),
         }
         for label, (gate, reason) in checklist_reasons.items():
             if not checks[label]:
@@ -578,14 +609,18 @@ class QuantEngine:
             stop=stop, target=target, quantity=0, probability=probability,
             fair_value=fair, expected_value=ev, net_expected_value=net_ev,
             reason=f"phase={phase}, direction={direction}, phase_conf={phase_confidence:.2f}, "
-                   f"score={score:.1f}/100, prob={probability:.2%}, fair={fair:.2f}, netEV={net_ev:.2f}",
+                   f"score={score:.1f}/100, prob={probability:.2%}, fair={fair:.2f}, netEV={net_ev:.2f}, "
+                   f"option_ATR14_5m={q.atr_5m:.2f}, stop={stop:.2f}, target={target:.2f}",
             score=score, checks=checks, score_components=components,
             market_phase=phase, direction_bias=direction,
+            stop_model="OPTION_PREMIUM_ATR", atr_value=q.atr_5m,
+            atr_period=CONFIG.option_atr_period, atr_interval="5minute",
+            reward_risk=target_multiple,
         ), "SIGNAL_READY", metrics
 
     @classmethod
     def evaluate(cls, state: MarketState, q: OptionQuote, risk_per_share: float,
-                 target_multiple: float = 1.8, learner=None,
+                 target_multiple: float | None = None, learner=None,
                  as_of: datetime | None = None) -> TradeSignal | None:
         signal, _, _ = cls.evaluate_diagnostic(
             state, q, risk_per_share, target_multiple, learner, as_of=as_of
@@ -598,7 +633,7 @@ class QuantEngine:
                     as_of: datetime | None = None) -> TradeSignal | None:
         as_of = cls._normalize_as_of(as_of or state.timestamp)
         candidates = []
-        risk_per_share = max(5.0, state.spot * 0.001)
+        risk_per_share = 0.0  # retained only for evaluate_diagnostic API compatibility; ATR owns risk distance
         if audit is not None:
             audit.total_options = 0
             audit.calls = audit.puts = 0
@@ -607,7 +642,13 @@ class QuantEngine:
             audit.best_rejected_reason = ""
             audit.best_rejected_symbol = ""
             audit.best_rejected_net_ev = float("-inf")
-            phase, direction, confidence = cls.market_phase(state)
+            if state.market_regime != "UNKNOWN":
+                phase, direction, confidence = (
+                    state.market_regime, state.market_regime_direction,
+                    state.market_regime_confidence,
+                )
+            else:
+                phase, direction, confidence = cls.market_phase(state)
             audit.phase, audit.phase_direction, audit.phase_confidence = phase, direction, confidence
             pm = cls.phase_metrics(state)
             audit.spot_points = int(pm["spot_points"])
@@ -632,7 +673,7 @@ class QuantEngine:
                 else:
                     audit.puts += 1
             signal, reason, metrics = cls.evaluate_diagnostic(
-                state, q, risk_per_share, learner=learner, as_of=as_of
+                state, q, risk_per_share, target_multiple=CONFIG.reward_risk, learner=learner, as_of=as_of
             )
             if audit is not None:
                 quote_ts = q.observed_at
@@ -723,7 +764,7 @@ class QuantEngine:
                 audit.rejected.pop("SIGNAL_READY", None)
             if audit.total_options == 0:
                 audit.reject("NO_OPTION_CONTRACTS")
-            elif (audit.phase in {"EARLY_CONFIRMATION", "BREAKOUT"}
+            elif (audit.phase in {"EARLY_CONFIRMATION", "BREAKOUT", "BULLISH_TREND", "BEARISH_TREND", "BULLISH_BREAKOUT", "BEARISH_BREAKDOWN"}
                   and audit.eligible_before_min_ev > 0
                   and not candidates):
                 audit.reject("MIN_NET_EV_NOT_MET")
