@@ -397,6 +397,10 @@ class ExecutionEngine:
             raise ValueError("Exit price basis must be BID, LTP_ESTIMATE, or UNSPECIFIED")
         p = self.position
         requested_qty = p.quantity
+        old_position_state = (
+            p.quantity, p.exit_filled_quantity, p.exit_proceeds,
+            p.exit_order_count, p.exit_reason, p.exit_price,
+        )
         if requested_qty <= 0:
             raise RuntimeError("Cannot exit a position with no remaining quantity")
 
@@ -421,58 +425,63 @@ class ExecutionEngine:
         p.exit_proceeds += fill_price * traded_qty
         p.quantity -= traded_qty
         p.exit_reason = reason
-        if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
-            trade_id = f"{p.signal.security_id}:{p.opened_at.isoformat()}"
-            record_paper_trade_event(trade_id, "paper_exit_filled", {
-                "side": "SELL", "symbol": p.signal.symbol, "security_id": p.signal.security_id,
-                "option_type": p.signal.option_type, "strike": p.signal.strike,
-                "quantity": traded_qty, "fill_price": fill_price, "price_basis": price_basis,
-                "exit_reason": reason, "entry_price": p.entry_price,
-                "gross_pnl_for_fill": (fill_price - p.entry_price) * traded_qty,
-                "remaining_quantity": p.quantity, "stop_price": p.signal.stop,
-                "target_price": p.signal.target, "position_opened_at": p.opened_at.isoformat(),
-            })
-            record_audit_event("paper_order_simulated", {
-                "side": "SELL",
-                "simulated": True,
-                "broker_order_submitted": False,
-                "fill_model": "SELL_AT_FRESH_BID" if price_basis == "BID" else "SELL_AT_LTP_ESTIMATE",
-                "price_basis": price_basis,
+        try:
+            if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
+                trade_id = f"{p.signal.security_id}:{p.opened_at.isoformat()}"
+                record_paper_trade_event(trade_id, "paper_exit_filled", {
+                    "side": "SELL", "symbol": p.signal.symbol, "security_id": p.signal.security_id,
+                    "option_type": p.signal.option_type, "strike": p.signal.strike,
+                    "quantity": traded_qty, "fill_price": fill_price, "price_basis": price_basis,
+                    "exit_reason": reason, "entry_price": p.entry_price,
+                    "gross_pnl_for_fill": (fill_price - p.entry_price) * traded_qty,
+                    "remaining_quantity": p.quantity, "stop_price": p.signal.stop,
+                    "target_price": p.signal.target, "position_opened_at": p.opened_at.isoformat(),
+                })
+                record_audit_event("paper_order_simulated", {
+                    "side": "SELL",
+                    "simulated": True,
+                    "broker_order_submitted": False,
+                    "fill_model": "SELL_AT_FRESH_BID" if price_basis == "BID" else "SELL_AT_LTP_ESTIMATE",
+                    "price_basis": price_basis,
+                    "symbol": p.signal.symbol,
+                    "security_id": p.signal.security_id,
+                    "option_type": p.signal.option_type,
+                    "strike": p.signal.strike,
+                    "quantity": traded_qty,
+                    "fill_price": fill_price,
+                    "notional": fill_price * traded_qty,
+                    "exit_reason": reason,
+                    "position_opened_at": p.opened_at.isoformat(),
+                    "gross_pnl_for_fill": (fill_price - p.entry_price) * traded_qty,
+                    "charges_status": "NOT_ESTIMATED",
+                })
+            record_audit_event("exit_fill", {
                 "symbol": p.signal.symbol,
                 "security_id": p.signal.security_id,
-                "option_type": p.signal.option_type,
-                "strike": p.signal.strike,
-                "quantity": traded_qty,
+                "reason": reason,
                 "fill_price": fill_price,
-                "notional": fill_price * traded_qty,
-                "exit_reason": reason,
+                "filled_quantity": traded_qty,
+                "remaining_quantity": p.quantity,
+                "cumulative_exit_quantity": p.exit_filled_quantity,
+                "cumulative_exit_proceeds": p.exit_proceeds,
                 "position_opened_at": p.opened_at.isoformat(),
+                "entry_price": p.entry_price,
+                "initial_quantity": p.initial_quantity,
                 "gross_pnl_for_fill": (fill_price - p.entry_price) * traded_qty,
+                "cumulative_gross_pnl": p.exit_proceeds - p.entry_price * p.exit_filled_quantity,
+                "estimated_charges": None,
+                "net_pnl": None,
                 "charges_status": "NOT_ESTIMATED",
+                "stop_price": p.signal.stop,
+                "target_price": p.signal.target,
+                "mode": CONFIG.mode,
+                "price_basis": price_basis,
+                "pnl_quality": "ESTIMATED" if price_basis == "LTP_ESTIMATE" else ("BROKER_REPORTED" if CONFIG.live_enabled() else "PAPER_SIMULATED"),
             })
-        record_audit_event("exit_fill", {
-            "symbol": p.signal.symbol,
-            "security_id": p.signal.security_id,
-            "reason": reason,
-            "fill_price": fill_price,
-            "filled_quantity": traded_qty,
-            "remaining_quantity": p.quantity,
-            "cumulative_exit_quantity": p.exit_filled_quantity,
-            "cumulative_exit_proceeds": p.exit_proceeds,
-            "position_opened_at": p.opened_at.isoformat(),
-            "entry_price": p.entry_price,
-            "initial_quantity": p.initial_quantity,
-            "gross_pnl_for_fill": (fill_price - p.entry_price) * traded_qty,
-            "cumulative_gross_pnl": p.exit_proceeds - p.entry_price * p.exit_filled_quantity,
-            "estimated_charges": None,
-            "net_pnl": None,
-            "charges_status": "NOT_ESTIMATED",
-            "stop_price": p.signal.stop,
-            "target_price": p.signal.target,
-            "mode": CONFIG.mode,
-            "price_basis": price_basis,
-            "pnl_quality": "ESTIMATED" if price_basis == "LTP_ESTIMATE" else ("BROKER_REPORTED" if CONFIG.live_enabled() else "PAPER_SIMULATED"),
-        })
+        except Exception as exc:
+            self._trip_runtime_hold(
+                f"PAPER exit journal/audit persistence failed: {type(exc).__name__}"
+            )
         if p.quantity > 0:
             if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
                 try:
@@ -493,16 +502,36 @@ class ExecutionEngine:
         closed = p
         trade_record = TradeRecord.from_position(closed)
         self.closed_trades.append(trade_record)
-        record_audit_event("trade_cost_estimate", {
-            "symbol": trade_record.symbol,
-            "quantity": trade_record.quantity,
-            "gross_pnl": trade_record.pnl,
-            "broker": (trade_record.charges_estimate or {}).get("broker"),
-            "charges_estimate": trade_record.charges_estimate,
-            "net_pnl_estimate": trade_record.net_pnl_estimate,
-            "pnl_quality": "ESTIMATE; reconcile with broker contract note",
-            "position_opened_at": closed.opened_at.isoformat(),
-        })
+        try:
+            record_audit_event("trade_cost_estimate", {
+                "symbol": trade_record.symbol,
+                "quantity": trade_record.quantity,
+                "gross_pnl": trade_record.pnl,
+                "broker": (trade_record.charges_estimate or {}).get("broker"),
+                "charges_estimate": trade_record.charges_estimate,
+                "net_pnl_estimate": trade_record.net_pnl_estimate,
+                "pnl_quality": "ESTIMATE; reconcile with broker contract note",
+                "position_opened_at": closed.opened_at.isoformat(),
+            })
+        except Exception as exc:
+            self._trip_runtime_hold(
+                f"PAPER trade-cost audit persistence failed: {type(exc).__name__}"
+            )
+        if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
+            try:
+                current_prices = load_today(p.opened_at.date())
+                save_today(current_prices, p.opened_at.date(), self.closed_trades)
+            except Exception as exc:
+                self.closed_trades.pop()
+                (
+                    p.quantity, p.exit_filled_quantity, p.exit_proceeds,
+                    p.exit_order_count, p.exit_reason, p.exit_price,
+                ) = old_position_state
+                self.position = p
+                self._trip_runtime_hold("failed to persist closed PAPER trade ledger")
+                raise RuntimeError(
+                    "Closed PAPER trade ledger could not be durably persisted; entry kill switch enabled"
+                ) from exc
         self.position = None
         if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
             try:
