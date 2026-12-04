@@ -162,6 +162,44 @@ class ExecutionEngine:
 
     @staticmethod
     def _validate_mandatory_checks(signal: TradeSignal) -> None:
+        if not isinstance(signal, TradeSignal):
+            raise TypeError("Entry blocked: signal must be a TradeSignal")
+
+        numeric_fields = (
+            "strike", "entry", "stop", "target", "probability",
+            "fair_value", "expected_value", "net_expected_value",
+            "score", "reward_risk",
+        )
+        invalid_numeric = []
+        for name in numeric_fields:
+            value = getattr(signal, name, None)
+            if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                    or not math.isfinite(value)):
+                invalid_numeric.append(name)
+        if invalid_numeric:
+            raise RuntimeError(
+                "Entry blocked: signal contains non-finite or non-numeric values: "
+                + ", ".join(invalid_numeric)
+            )
+        if signal.action.strip().upper() != "BUY":
+            raise RuntimeError("Entry blocked: only BUY option signals are supported")
+        if signal.option_type.strip().upper() not in {"CE", "PE"}:
+            raise RuntimeError("Entry blocked: option type must be CE or PE")
+        if not str(signal.security_id or "").strip() or not str(signal.symbol or "").strip():
+            raise RuntimeError("Entry blocked: exact option contract identity is missing")
+        if signal.strike <= 0 or signal.fair_value <= 0:
+            raise RuntimeError("Entry blocked: strike and fair value must be positive")
+        if not (0 < signal.stop < signal.entry < signal.target):
+            raise RuntimeError("Entry blocked: price levels must satisfy 0 < stop < entry < target")
+        if not 0 <= signal.probability <= 1:
+            raise RuntimeError("Entry blocked: probability must be between 0 and 1")
+        if signal.net_expected_value <= 0:
+            raise RuntimeError("Entry blocked: net expected value must be positive")
+        if signal.reward_risk <= 0:
+            raise RuntimeError("Entry blocked: reward/risk must be positive")
+        if not isinstance(signal.checks, dict):
+            raise RuntimeError("Entry blocked: mandatory checklist is malformed")
+
         required = (
             "Mathematical valuation",
             "Probability evidence",
@@ -216,8 +254,8 @@ class ExecutionEngine:
                 )
         if self.position is not None:
             raise RuntimeError("Cannot enter: a position is already open")
-        if quantity <= 0:
-            raise ValueError("Entry quantity must be positive")
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
+            raise ValueError("Entry quantity must be a positive integer")
         # Defense in depth: no caller may bypass the mathematical/strategy checklist.
         self._validate_mandatory_checks(signal)
         signal.quantity = quantity
@@ -325,6 +363,16 @@ class ExecutionEngine:
     async def exit(self, price: float, reason: str, price_basis: str = "UNSPECIFIED") -> Position | None:
         if not self.position:
             return None
+        try:
+            price = float(price)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Exit price must be a positive finite number") from exc
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError("Exit price must be a positive finite number")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Exit reason is required")
+        if price_basis not in {"BID", "LTP_ESTIMATE", "UNSPECIFIED"}:
+            raise ValueError("Exit price basis must be BID, LTP_ESTIMATE, or UNSPECIFIED")
         p = self.position
         requested_qty = p.quantity
         if requested_qty <= 0:
