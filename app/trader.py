@@ -209,10 +209,28 @@ async def run():
 
     client = IndstocksClient()
     state = MarketState()
-    closed_trades = load_today_trades(datetime.now(IST).date())
-    # Restore only today's spot observations. Options, positions and secrets are
-    # intentionally never persisted, so a restart cannot resurrect stale orders.
-    state.spot_history = load_today(datetime.now(IST).date())
+    session_today = datetime.now(IST).date()
+    try:
+        closed_trades = load_today_trades(session_today)
+        # Restore only today's spot observations. Options, positions and secrets
+        # are intentionally never persisted, so a restart cannot resurrect stale orders.
+        state.spot_history = load_today(session_today)
+    except ValueError as exc:
+        # A corrupt current-day ledger must not silently reset the daily trade
+        # count or realized loss to zero. Continue only in monitor-only mode.
+        closed_trades = []
+        state.spot_history = []
+        monitor_only = True
+        hold_reason = f"SESSION STATE SAFETY HOLD — {exc}"
+        Terminal.set_safety_hold(True, hold_reason)
+        try:
+            record_audit_event("session_state_recovery_failed", {
+                "reason": str(exc),
+                "state_file": str(DATA_ROOT / "session_state.json"),
+                "manual_review_required": True,
+            })
+        except Exception:
+            pass
     if state.spot_history:
         state.spot = state.spot_history[-1]
     micro_state = MicrostructureState()
