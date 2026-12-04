@@ -177,3 +177,19 @@ def test_execution_refuses_non_paper_mode_even_when_kill_switch_is_off(monkeypat
             await engine.enter(make_signal(), 1)
 
     asyncio.run(scenario())
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("entry", float("nan"), "non-finite or non-numeric"),
+    ("stop", 250.0, "price levels"),
+    ("target", 190.0, "price levels"),
+    ("probability", 1.01, "probability"),
+    ("net_expected_value", 0.0, "net expected value"),
+    ("security_id", "", "contract identity"),
+    ("option_type", "XX", "option type"),
+])
+def test_execution_boundary_rejects_invalid_signal_values(field, value, message):
+    signal = make_signal()
+    setattr(signal, field, value)
+    with pytest.raises(RuntimeError, match=message):
+        ExecutionEngine._validate_mandatory_checks(signal)
+
