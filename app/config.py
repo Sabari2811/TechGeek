@@ -1,4 +1,5 @@
 import os
+import math
 from dataclasses import dataclass
 from datetime import time
 from zoneinfo import ZoneInfo
@@ -39,6 +40,53 @@ class Config:
     new_entry_cutoff: time = time(15, 15)
     squareoff_time: time = time(15, 10)
     end_time: time = time(15, 15)
+
+    def __post_init__(self):
+        positive_floats = {
+            "risk_capital": self.risk_capital,
+            "max_daily_loss": self.max_daily_loss,
+            "min_net_ev": self.min_net_ev,
+            "max_spread_pct": self.max_spread_pct,
+            "max_quote_source_diff_pct": self.max_quote_source_diff_pct,
+            "stale_seconds": self.stale_seconds,
+            "poll_seconds": self.poll_seconds,
+            "option_atr_multiplier": self.option_atr_multiplier,
+            "reward_risk": self.reward_risk,
+            "regime_refresh_seconds": self.regime_refresh_seconds,
+            "option_atr_refresh_seconds": self.option_atr_refresh_seconds,
+            "phase_early_move_pct": self.phase_early_move_pct,
+            "phase_breakout_move_pct": self.phase_breakout_move_pct,
+        }
+        invalid = [
+            name for name, value in positive_floats.items()
+            if not isinstance(value, (int, float)) or isinstance(value, bool)
+            or not math.isfinite(value) or value <= 0
+        ]
+        if invalid:
+            raise ValueError("configuration values must be finite and positive: " + ", ".join(invalid))
+        if not math.isfinite(self.risk_per_trade) or not 0 < self.risk_per_trade <= 1:
+            raise ValueError("risk_per_trade must be finite and within (0, 1]")
+        if not 0 < self.max_spread_pct < 1:
+            raise ValueError("max_spread_pct must be within (0, 1)")
+        if not 0 < self.max_quote_source_diff_pct < 1:
+            raise ValueError("max_quote_source_diff_pct must be within (0, 1)")
+        if not isinstance(self.max_trades, int) or isinstance(self.max_trades, bool) or self.max_trades < 1:
+            raise ValueError("max_trades must be a positive integer")
+        if not isinstance(self.max_lots_per_trade, int) or isinstance(self.max_lots_per_trade, bool) or self.max_lots_per_trade < 1:
+            raise ValueError("max_lots_per_trade must be a positive integer")
+        if not isinstance(self.option_atr_period, int) or isinstance(self.option_atr_period, bool) or self.option_atr_period < 2:
+            raise ValueError("option_atr_period must be an integer of at least 2")
+        if not math.isfinite(self.risk_free_rate) or not 0 <= self.risk_free_rate < 1:
+            raise ValueError("risk_free_rate must be finite and within [0, 1)")
+        if not math.isfinite(self.dividend_yield) or not 0 <= self.dividend_yield < 1:
+            raise ValueError("dividend_yield must be finite and within [0, 1)")
+        if self.phase_breakout_move_pct < self.phase_early_move_pct:
+            raise ValueError("phase_breakout_move_pct must be >= phase_early_move_pct")
+        if not str(self.nifty_underlying_id).strip():
+            raise ValueError("nifty_underlying_id is required")
+        if not (self.start_time < self.squareoff_time <= self.end_time
+                and self.new_entry_cutoff >= self.squareoff_time):
+            raise ValueError("session times must satisfy start < squareoff <= end and entry cutoff >= squareoff")
 
     def market_time(self):
         from datetime import datetime
