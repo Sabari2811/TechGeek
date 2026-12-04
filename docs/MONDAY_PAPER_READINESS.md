@@ -1,0 +1,60 @@
+# Monday PAPER Readiness — 2026-12-07
+
+## Objective
+
+Prepare a fresh QuantNifty PAPER campaign for real-time market-data testing on Monday, 7 December 2026. "Live testing" means live market data with simulated PAPER fills only. Real-money broker order routing remains permanently disabled.
+
+## Scope and reporting rule
+
+- Exclude unresolved records from the legacy historical order journal from current project progress summaries, readiness scoring, and routine validation reports.
+- Do not delete, rewrite, import, or reconcile historical journal files.
+- Do not weaken the current campaign's order-journal protections. New order intents created during this campaign must still be reconciled safely.
+- Continue to protect against persisted open positions from earlier campaigns. The existing prior-position guard remains in scope.
+- Keep historical campaign files and kill-switch files unchanged.
+
+## Confirmed implementation baseline
+
+- `CONFIG.live_enabled()` is hard-coded to return `False`; environment settings cannot enable broker order routing.
+- The normal PAPER entry path creates a simulated position at the selected option ask and records `broker_order_submitted: false`.
+- The normal PAPER exit path uses a fresh positive bid when available, otherwise a labelled LTP estimate.
+- The broker `POST /order` and `POST /order/cancel` methods are not the PAPER simulation path.
+- The fresh campaign's order journal and kill switch are scoped under `QUANTNIFTY_DATA_ROOT`. The legacy `.quantnifty/orders` journal is not imported when the fresh campaign root is correctly configured.
+- Startup still checks the active campaign's journal and blocks if it contains newly unresolved order intents.
+- PR #49's prior-campaign open-position guard remains in force.
+
+## Findings requiring implementation or explicit validation
+
+1. **PAPER fill realism:** current fills are immediate and full-quantity at ask/bid (or LTP estimate). There is no queue, depth-consumption, partial-fill, unfilled remainder, cancellation, or latency model in the normal PAPER path.
+2. **Market-data transport:** the trading loop polls the option chain over REST. A WebSocket quote snapshot is used only as a depth fallback; the existing stream generator is not currently the main trading-loop feed.
+3. **Quote freshness:** full-quote freshness currently measures request round-trip time, not provider event age. Chain observations are timestamped locally on receipt. Do not describe these as verified exchange-event freshness.
+4. **Square-off audit label:** the session square-off path supplies a bid-derived price but calls `ExecutionEngine.exit()` without `price_basis="BID"`; the audit can mislabel this as an LTP estimate. Correct and regression-test the label.
+5. **Execution boundary validation:** add strict finite/positive price, integer quantity, contract identity, and position-state invariants at the PAPER execution boundary, not only in upstream candidate selection.
+6. **Persistence failure handling:** test and harden failures while writing PAPER trade events and audit events, including the ordering of position persistence, trade-ledger persistence, and position clearing. A failed write must not be reported as a clean rejected entry/exit while leaving a changed in-memory or persisted position.
+7. **Risk accounting:** verify daily trade count and loss-limit accounting across restart, partial exits, fees, and open positions. Keep gross P&L and estimated net P&L distinct; explicitly decide which basis enforces the configured daily loss cap.
+8. **Market-data integrity:** validate provider response schemas, positive/cross-consistent bid/ask, five-level depth, exact instrument identity, candle completeness, and feed failure/recovery behaviour.
+9. **Session lifecycle:** test pre-open, entry window, square-off cutoff, after-hours, date rollover, shutdown, and restart recovery.
+10. **End-to-end tests:** run isolated PAPER simulations for accepted entry, rejected entry, partial fill, full exit, stop, target, regime reversal, square-off, stale/missing quote, kill switch, persistence failure, and daily report reconciliation.
+
+## Monday go/no-go gates
+
+- Local `.env` selects the intended fresh campaign ID and data root.
+- `TRADING_MODE=PAPER` and `ENABLE_LIVE_TRADING=NO`.
+- No prior campaign open-position file requires review.
+- The active campaign's own kill switch is in the expected operator-approved state.
+- The active campaign's order journal is clean at startup; historical legacy journal is excluded by campaign isolation, not by disabling current-session protections.
+- Market-data smoke test confirms valid NIFTY spot, option chain, selected contract, positive bid/ask, quote-source consistency, depth, and completed option-premium ATR.
+- Quote event-time limitation is visible in telemetry; if provider event timestamps are unavailable, this remains an explicit limitation and not a PASS.
+- Compile, full test suite, CI, and Windows-local validation pass on the exact commit intended for testing.
+- User explicitly approves starting the application after the preflight.
+- No broker order submission/cancellation endpoint is called.
+
+## Current repository baseline
+
+- Main commit after PR #49: `c995c2b4c61298719d5c36c45aac6a4fb1d99842`.
+- Windows-local validation reported by the user: compileall passed; 256 tests passed.
+- GitHub Actions on the merge commit: run `47308948704`, completed successfully.
+- Work branch for this readiness effort: `feat/monday-paper-readiness`.
+
+## Status
+
+This document is a readiness plan, not a declaration that Monday testing is approved. No application startup, broker order API call, deployment, or merge is authorized by this document.
