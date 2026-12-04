@@ -65,6 +65,28 @@ def _exit_price_estimate_transition(
     return None, None
 
 
+def _pre_execution_gate(
+    quote_timestamp: datetime | None,
+    now: datetime,
+    stale_seconds: float,
+    risk_allowed: bool,
+    risk_reason: str,
+) -> tuple[bool, str, float | None]:
+    """Recheck session/risk and quote age immediately before a PAPER entry."""
+    if not risk_allowed:
+        return False, f"risk/session gate changed before execution: {risk_reason}", None
+    if quote_timestamp is None:
+        return False, "selected option quote timestamp is unavailable", None
+    stamp = quote_timestamp
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=IST)
+    current = now if now.tzinfo is not None else now.replace(tzinfo=IST)
+    age = max(0.0, (current - stamp).total_seconds())
+    if age > stale_seconds:
+        return False, f"selected option quote became stale before execution ({age:.3f}s)", age
+    return True, "", age
+
+
 def _runtime_git_revision() -> str | None:
     """Identify the source revision used by this running process when possible."""
     configured = os.environ.get("APP_GIT_SHA", "").strip()
@@ -1022,6 +1044,31 @@ async def run():
                 Terminal.waiting(state.spot, f"Candidate rejected: planned stop risk ₹{planned_risk:.2f} exceeds remaining daily loss budget ₹{remaining_risk:.2f}.", checks)
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
+
+            # API calls above (depth and contract lookup) can consume the
+            # quote freshness budget or cross the entry cutoff. Recheck both
+            # immediately before recording an executable acceptance.
+            final_risk_allowed, final_risk_reason = risk.check_market(state)
+            preflight_ok, preflight_reason, final_quote_age = _pre_execution_gate(
+                quote_timestamp,
+                datetime.now(IST),
+                CONFIG.stale_seconds,
+                final_risk_allowed,
+                final_risk_reason,
+            )
+            if not preflight_ok:
+                record_audit_event("candidate_blocked", {
+                    "symbol": signal.symbol,
+                    "security_id": signal.security_id,
+                    "stage": "pre_execution_preflight",
+                    "reason": preflight_reason,
+                    "quote_age_seconds": final_quote_age,
+                    "stale_seconds": CONFIG.stale_seconds,
+                })
+                Terminal.waiting(state.spot, f"Candidate blocked immediately before execution: {preflight_reason}")
+                await asyncio.sleep(CONFIG.poll_seconds)
+                continue
+            quote_age_seconds = final_quote_age
 
             entry_kill_enabled, entry_kill_reason = kill_switch_status()
             acceptance_event, execution_block_reason = _entry_audit_policy(
