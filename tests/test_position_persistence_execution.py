@@ -108,3 +108,20 @@ def test_non_paper_mode_does_not_write_paper_position_state(tmp_path, monkeypatc
         asyncio.run(engine.enter(make_signal(), 65))
 
     assert not (tmp_path / "open_position.json").exists()
+
+@pytest.mark.parametrize("bad_price", [0, -1, float("nan"), float("inf"), "not-a-price"])
+def test_paper_exit_rejects_invalid_price_without_mutating_position(
+    bad_price, tmp_path, monkeypatch, isolated_execution_paper_journal
+):
+    setup_isolated_state(monkeypatch, tmp_path)
+    engine = ExecutionEngine(NoBrokerOrders())
+    position = asyncio.run(engine.enter(make_signal(), 65))
+
+    with pytest.raises(ValueError, match="positive finite number"):
+        asyncio.run(engine.exit(bad_price, "TEST EXIT", price_basis="BID"))
+
+    assert engine.position is position
+    assert position.quantity == 65
+    assert position.exit_filled_quantity == 0
+    assert position.exit_proceeds == 0
+
