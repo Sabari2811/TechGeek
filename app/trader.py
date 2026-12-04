@@ -24,7 +24,7 @@ from .terminal import Terminal
 from .order_journal import enforce_startup_reconciliation, fetch_read_only_broker_reconciliation
 from .kill_switch import status as kill_switch_status, is_paper_valuation_hold
 from .research_sync import upload_pending_batches
-from .storage import DATA_ROOT, CAMPAIGN_ID, LEGACY_DATA_ROOT
+from .storage import DATA_ROOT, CAMPAIGN_ID, prior_campaign_open_position_paths
 
 
 def _entry_audit_policy(
@@ -100,12 +100,17 @@ async def run():
     if CONFIG.mode != "PAPER" or CONFIG.live_enabled():
         raise RuntimeError("This research campaign is PAPER-only; refusing to start outside PAPER mode.")
 
-    # A fresh campaign never imports legacy journals or positions. However, a
-    # legacy persisted open PAPER position must be reviewed before isolation.
-    legacy_position = LEGACY_DATA_ROOT / "open_position.json"
-    if DATA_ROOT.resolve() != LEGACY_DATA_ROOT.resolve() and legacy_position.exists():
+    # A fresh campaign isolates historical journals and reports, but it must
+    # never abandon an open PAPER position from the legacy root or another
+    # campaign. The current campaign's own position is excluded so normal
+    # restart recovery can restore it below.
+    prior_positions = prior_campaign_open_position_paths()
+    if prior_positions:
+        paths = ", ".join(str(path) for path in prior_positions[:5])
+        suffix = " ..." if len(prior_positions) > 5 else ""
         raise RuntimeError(
-            f"Legacy open-position state exists at {legacy_position}; review it before starting a fresh campaign."
+            "Prior campaign open-position state requires review before starting "
+            f"this campaign: {paths}{suffix}"
         )
 
     Terminal.set_safety_hold(False)
