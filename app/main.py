@@ -8,6 +8,7 @@ from .trader import run
 @asynccontextmanager
 async def lifespan(app):
     task = asyncio.create_task(run(), name="quantnifty-trader")
+    app.state.trader_task = task
     try:
         yield
     finally:
@@ -16,6 +17,8 @@ async def lifespan(app):
             await task
         except asyncio.CancelledError:
             pass
+        finally:
+            app.state.trader_task = None
 
 
 try:
@@ -31,7 +34,20 @@ try:
 
     @app.get("/health")
     async def health():
-        return {"status": "ok", "service": "quantnifty"}
+        task = getattr(app.state, "trader_task", None)
+        if task is None:
+            raise HTTPException(status_code=503, detail="trader task is not running")
+        if task.done():
+            if task.cancelled():
+                detail = "trader task was cancelled"
+            else:
+                error = task.exception()
+                detail = (
+                    f"trader task failed: {type(error).__name__}"
+                    if error is not None else "trader task has stopped"
+                )
+            raise HTTPException(status_code=503, detail=detail)
+        return {"status": "ok", "service": "quantnifty", "trader_task": "running"}
 
     @app.get("/reports/{trading_date}")
     async def daily_report(trading_date: str):
