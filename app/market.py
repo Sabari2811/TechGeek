@@ -194,10 +194,8 @@ class IndstocksClient:
                     except asyncio.TimeoutError:
                         break
                     try:
-                        payload = json.loads(raw) if isinstance(raw, str) else raw
-                    except (TypeError, json.JSONDecodeError):
-                        continue
-                    if not isinstance(payload, dict):
+                        payload = decode_websocket_frame(raw)
+                    except (TypeError, ValueError, UnicodeDecodeError):
                         continue
                     last_payload = payload
                     if extract_market_depth(payload, str(security_ids[0])):
@@ -329,8 +327,23 @@ class IndstocksClient:
         async with websockets.connect(url, additional_headers={"Authorization":CONFIG.access_token}, ping_interval=20, ping_timeout=10) as ws:
             await ws.send(json.dumps({"action":"subscribe","mode":"quote","instruments":instruments}))
             async for raw in ws:
-                yield json.loads(raw)
+                yield decode_websocket_frame(raw)
 
+
+
+def decode_websocket_frame(raw) -> dict:
+    """Decode provider text/bytes frames, including one layer of JSON-string wrapping."""
+    payload = raw
+    for _ in range(2):
+        if isinstance(payload, bytes):
+            payload = payload.decode("utf-8")
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+            continue
+        break
+    if not isinstance(payload, dict):
+        raise ValueError("INDstocks WebSocket frame must decode to a JSON object")
+    return payload
 
 
 def _extract_live_quote(data: dict, security_id: str) -> dict:
