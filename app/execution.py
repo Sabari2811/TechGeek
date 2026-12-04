@@ -181,9 +181,9 @@ class ExecutionEngine:
                 "Entry blocked: signal contains non-finite or non-numeric values: "
                 + ", ".join(invalid_numeric)
             )
-        if signal.action.strip().upper() != "BUY":
+        if str(signal.action or "").strip().upper() != "BUY":
             raise RuntimeError("Entry blocked: only BUY option signals are supported")
-        if signal.option_type.strip().upper() not in {"CE", "PE"}:
+        if str(signal.option_type or "").strip().upper() not in {"CE", "PE"}:
             raise RuntimeError("Entry blocked: option type must be CE or PE")
         if not str(signal.security_id or "").strip() or not str(signal.symbol or "").strip():
             raise RuntimeError("Entry blocked: exact option contract identity is missing")
@@ -371,7 +371,7 @@ class ExecutionEngine:
             raise ValueError("Exit price must be a positive finite number")
         if not isinstance(reason, str) or not reason.strip():
             raise ValueError("Exit reason is required")
-        if price_basis not in {"BID", "LTP_ESTIMATE", "UNSPECIFIED"}:
+        if not isinstance(price_basis, str) or price_basis not in {"BID", "LTP_ESTIMATE", "UNSPECIFIED"}:
             raise ValueError("Exit price basis must be BID, LTP_ESTIMATE, or UNSPECIFIED")
         p = self.position
         requested_qty = p.quantity
