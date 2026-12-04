@@ -144,3 +144,53 @@ def test_paper_entry_journal_failure_keeps_durable_position_and_holds_new_entrie
     assert engine.runtime_hold_reason
     assert kill_switch.status()[0] is True
 
+def test_paper_exit_journal_failure_keeps_closed_ledger_and_holds_next_entry(
+    tmp_path, monkeypatch, isolated_execution_paper_journal
+):
+    setup_isolated_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(session_state, "STATE_PATH", tmp_path / "session_state.json")
+    original_writer = execution_module.record_paper_trade_event
+
+    def fail_exit_event(trade_id, event, details=None):
+        if event == "paper_exit_filled":
+            raise OSError("simulated exit journal disk failure")
+        return original_writer(trade_id, event, details)
+
+    monkeypatch.setattr(execution_module, "record_paper_trade_event", fail_exit_event)
+    engine = ExecutionEngine(NoBrokerOrders())
+    position = asyncio.run(engine.enter(make_signal(), 65))
+
+    closed = asyncio.run(engine.exit(140.0, "TARGET", price_basis="BID"))
+
+    assert closed is not None
+    assert engine.position is None
+    assert not (tmp_path / "open_position.json").exists()
+    assert len(session_state.load_today_trades(position.opened_at.date())) == 1
+    assert engine.runtime_hold_reason
+    assert kill_switch.status()[0] is True
+
+
+def test_closed_trade_ledger_persistence_failure_rolls_back_position_and_holds(
+    tmp_path, monkeypatch, isolated_execution_paper_journal
+):
+    setup_isolated_state(monkeypatch, tmp_path)
+    engine = ExecutionEngine(NoBrokerOrders())
+    position = asyncio.run(engine.enter(make_signal(), 65))
+
+    def fail_ledger_write(*args, **kwargs):
+        raise OSError("simulated session ledger disk failure")
+
+    monkeypatch.setattr(execution_module, "save_today", fail_ledger_write)
+
+    with pytest.raises(RuntimeError, match="trade ledger could not be durably persisted"):
+        asyncio.run(engine.exit(140.0, "TARGET", price_basis="BID"))
+
+    assert engine.position is position
+    assert position.quantity == 65
+    assert position.exit_filled_quantity == 0
+    assert position.exit_proceeds == 0
+    assert session_state.load_open_position(position.opened_at.date()) is not None
+    assert engine.closed_trades == []
+    assert engine.runtime_hold_reason
+    assert kill_switch.status()[0] is True
+
