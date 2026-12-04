@@ -382,49 +382,7 @@ class ExecutionEngine:
 
         return self.position
 
-    async def exit(self, price: float, reason: str, price_basis: str = "UNSPECIFIED") -> Position | None:
-        if not self.position:
-            return None
-        try:
-            price = float(price)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("Exit price must be a positive finite number") from exc
-        if not math.isfinite(price) or price <= 0:
-            raise ValueError("Exit price must be a positive finite number")
-        if not isinstance(reason, str) or not reason.strip():
-            raise ValueError("Exit reason is required")
-        if not isinstance(price_basis, str) or price_basis not in {"BID", "LTP_ESTIMATE", "UNSPECIFIED"}:
-            raise ValueError("Exit price basis must be BID, LTP_ESTIMATE, or UNSPECIFIED")
-        p = self.position
-        requested_qty = p.quantity
-        old_position_state = (
-            p.quantity, p.exit_filled_quantity, p.exit_proceeds,
-            p.exit_order_count, p.exit_reason, p.exit_price,
-        )
-        if requested_qty <= 0:
-            raise RuntimeError("Cannot exit a position with no remaining quantity")
-
-        if CONFIG.live_enabled():
-            tag = f"quantnifty/exit-{uuid.uuid4().hex[:12]}"
-            order = await self._live_order("SELL", p.signal.security_id, requested_qty, price, tag)
-            traded_qty = self._traded_quantity(order)
-            if traded_qty <= 0:
-                raise RuntimeError("Exit order accepted but not filled")
-            if traded_qty > requested_qty:
-                raise RuntimeError("Broker-reported exit fill exceeds remaining position quantity")
-            fill_price = float(order.get("traded_price") or price)
-        else:
-            traded_qty = requested_qty
-            fill_price = price
-
-        # Track each confirmed fill separately. If only part of the position
-        # exits, keep the remaining quantity open and do not record a closed
-        # trade or train the learner on a partial outcome.
-        p.exit_order_count += 1
-        p.exit_filled_quantity += traded_qty
-        p.exit_proceeds += fill_price * traded_qty
-        p.quantity -= traded_qty
-        p.exit_reason = reason
+    def _record_exit_events(self, p, traded_qty, fill_price, reason, price_basis) -> None:
         try:
             if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
                 trade_id = f"{p.signal.security_id}:{p.opened_at.isoformat()}"
@@ -482,6 +440,50 @@ class ExecutionEngine:
             self._trip_runtime_hold(
                 f"PAPER exit journal/audit persistence failed: {type(exc).__name__}"
             )
+
+    async def exit(self, price: float, reason: str, price_basis: str = "UNSPECIFIED") -> Position | None:
+        if not self.position:
+            return None
+        try:
+            price = float(price)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Exit price must be a positive finite number") from exc
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError("Exit price must be a positive finite number")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Exit reason is required")
+        if not isinstance(price_basis, str) or price_basis not in {"BID", "LTP_ESTIMATE", "UNSPECIFIED"}:
+            raise ValueError("Exit price basis must be BID, LTP_ESTIMATE, or UNSPECIFIED")
+        p = self.position
+        requested_qty = p.quantity
+        old_position_state = (
+            p.quantity, p.exit_filled_quantity, p.exit_proceeds,
+            p.exit_order_count, p.exit_reason, p.exit_price,
+        )
+        if requested_qty <= 0:
+            raise RuntimeError("Cannot exit a position with no remaining quantity")
+
+        if CONFIG.live_enabled():
+            tag = f"quantnifty/exit-{uuid.uuid4().hex[:12]}"
+            order = await self._live_order("SELL", p.signal.security_id, requested_qty, price, tag)
+            traded_qty = self._traded_quantity(order)
+            if traded_qty <= 0:
+                raise RuntimeError("Exit order accepted but not filled")
+            if traded_qty > requested_qty:
+                raise RuntimeError("Broker-reported exit fill exceeds remaining position quantity")
+            fill_price = float(order.get("traded_price") or price)
+        else:
+            traded_qty = requested_qty
+            fill_price = price
+
+        # Track each confirmed fill separately. If only part of the position
+        # exits, keep the remaining quantity open and do not record a closed
+        # trade or train the learner on a partial outcome.
+        p.exit_order_count += 1
+        p.exit_filled_quantity += traded_qty
+        p.exit_proceeds += fill_price * traded_qty
+        p.quantity -= traded_qty
+        p.exit_reason = reason
         if p.quantity > 0:
             if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
                 try:
@@ -496,12 +498,31 @@ class ExecutionEngine:
                     raise RuntimeError(
                         "Remaining PAPER position could not be durably persisted; entry kill switch enabled"
                     ) from exc
+            self._record_exit_events(p, traded_qty, fill_price, reason, price_basis)
             return None
 
         p.exit_price = p.exit_proceeds / p.exit_filled_quantity
         closed = p
         trade_record = TradeRecord.from_position(closed)
-        self.closed_trades.append(trade_record)
+        new_closed_trades = [*self.closed_trades, trade_record]
+        if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
+            try:
+                current_prices = load_today(p.opened_at.date())
+                save_today(current_prices, p.opened_at.date(), new_closed_trades)
+            except Exception as exc:
+                (
+                    p.quantity, p.exit_filled_quantity, p.exit_proceeds,
+                    p.exit_order_count, p.exit_reason, p.exit_price,
+                ) = old_position_state
+                self.position = p
+                self._trip_runtime_hold("failed to persist closed PAPER trade ledger")
+                raise RuntimeError(
+                    "Closed PAPER trade ledger could not be durably persisted; entry kill switch enabled"
+                ) from exc
+        self.closed_trades = new_closed_trades
+        # The durable trade ledger is written before the append-only fill/audit
+        # events and before clearing the open-position file.
+        self._record_exit_events(p, traded_qty, fill_price, reason, price_basis)
         try:
             record_audit_event("trade_cost_estimate", {
                 "symbol": trade_record.symbol,
@@ -517,21 +538,6 @@ class ExecutionEngine:
             self._trip_runtime_hold(
                 f"PAPER trade-cost audit persistence failed: {type(exc).__name__}"
             )
-        if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
-            try:
-                current_prices = load_today(p.opened_at.date())
-                save_today(current_prices, p.opened_at.date(), self.closed_trades)
-            except Exception as exc:
-                self.closed_trades.pop()
-                (
-                    p.quantity, p.exit_filled_quantity, p.exit_proceeds,
-                    p.exit_order_count, p.exit_reason, p.exit_price,
-                ) = old_position_state
-                self.position = p
-                self._trip_runtime_hold("failed to persist closed PAPER trade ledger")
-                raise RuntimeError(
-                    "Closed PAPER trade ledger could not be durably persisted; entry kill switch enabled"
-                ) from exc
         self.position = None
         if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
             try:
