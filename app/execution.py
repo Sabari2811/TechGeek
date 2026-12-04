@@ -14,7 +14,7 @@ from .kill_switch import (
 from .raw_data import record_audit_event
 from .order_journal import record_order_event, unresolved_orders
 from .paper_journal import record_paper_trade_event
-from .session_state import save_open_position, clear_open_position
+from .session_state import save_open_position, clear_open_position, load_today, save_today
 
 
 class ExecutionEngine:
@@ -22,6 +22,22 @@ class ExecutionEngine:
         self.client = client
         self.position: Position | None = None
         self.closed_trades: list[TradeRecord] = []
+        self.runtime_hold_reason = ""
+
+    def _trip_runtime_hold(self, reason: str) -> None:
+        """Block subsequent entries even if persisting the kill switch also fails."""
+        self.runtime_hold_reason = str(reason).strip()[:300] or "PAPER execution persistence failure"
+        try:
+            set_kill_switch(True, self.runtime_hold_reason)
+        except Exception:
+            pass
+        try:
+            record_audit_event("paper_execution_safety_hold", {
+                "reason": self.runtime_hold_reason,
+                "runtime_hold": True,
+            })
+        except Exception:
+            pass
 
     @staticmethod
     def _order_status(order: dict) -> str:
@@ -236,6 +252,8 @@ class ExecutionEngine:
     async def enter(self, signal: TradeSignal, quantity: int) -> Position:
         if CONFIG.mode != "PAPER" or CONFIG.live_enabled():
             raise RuntimeError("Entry blocked: this application permits PAPER simulation only; broker routing is disabled")
+        if self.runtime_hold_reason:
+            raise RuntimeError(f"Entry blocked by in-process PAPER safety hold: {self.runtime_hold_reason}")
         kill_enabled, kill_reason = kill_switch_status()
         paper_valuation_override = (
             kill_enabled
@@ -283,82 +301,85 @@ class ExecutionEngine:
             try:
                 save_open_position(self.position, self.position.opened_at.date())
             except Exception as exc:
-                set_kill_switch(True, "failed to persist open PAPER position")
-                record_audit_event("position_persistence_failed", {
-                    "stage": "entry", "symbol": signal.symbol,
-                    "security_id": signal.security_id, "error": str(exc),
-                })
+                self._trip_runtime_hold("failed to persist open PAPER position")
                 raise RuntimeError(
                     "Open PAPER position could not be durably persisted; entry kill switch enabled"
                 ) from exc
-        if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
-            trade_id = f"{signal.security_id}:{self.position.opened_at.isoformat()}"
-            record_paper_trade_event(trade_id, "paper_entry_filled", {
-                "side": "BUY", "symbol": signal.symbol, "security_id": signal.security_id,
-                "option_type": signal.option_type, "strike": signal.strike,
-                "quantity": qty, "fill_price": entry, "price_basis": "ASK",
-                "stop_price": signal.stop, "target_price": signal.target,
-                "probability": signal.probability, "fair_value": signal.fair_value,
-                "expected_value": signal.expected_value, "net_expected_value": signal.net_expected_value,
-                "score": signal.score, "score_components": signal.score_components,
-                "checks": signal.checks, "signal_reason": signal.reason,
-                "market_phase": signal.market_phase, "direction_bias": signal.direction_bias,
-                "stop_model": signal.stop_model, "option_atr": signal.atr_value,
-                "atr_period": signal.atr_period, "atr_interval": signal.atr_interval,
-                "reward_risk": signal.reward_risk,
-                "position_opened_at": self.position.opened_at.isoformat(),
-            })
-            record_audit_event("paper_order_simulated", {
-                "side": "BUY",
-                "simulated": True,
-                "broker_order_submitted": False,
-                "fill_model": "BUY_AT_OPTION_ASK",
-                "price_basis": "ASK",
-                "symbol": signal.symbol,
-                "security_id": signal.security_id,
-                "option_type": signal.option_type,
-                "strike": signal.strike,
-                "quantity": qty,
-                "fill_price": entry,
-                "notional": entry * qty,
-                "position_opened_at": self.position.opened_at.isoformat(),
-                "stop_price": signal.stop,
-                "target_price": signal.target,
-                "stop_model": signal.stop_model,
-                "option_atr": signal.atr_value,
-                "atr_period": signal.atr_period,
-                "atr_interval": signal.atr_interval,
-                "reward_risk": signal.reward_risk,
-                "probability": signal.probability,
-                "fair_value": signal.fair_value,
-                "expected_value": signal.expected_value,
-                "net_expected_value": signal.net_expected_value,
-                "score": signal.score,
-                "score_components": signal.score_components,
-                "market_phase": signal.market_phase,
-                "direction_bias": signal.direction_bias,
-                "signal_reason": signal.reason,
-                "checks": signal.checks,
-                "charges_status": "NOT_ESTIMATED",
-            })
-        record_audit_event("entry_filled", {
-            "symbol": signal.symbol,
-            "security_id": signal.security_id,
-            "option_type": signal.option_type,
-            "strike": signal.strike,
-            "entry_price": entry,
-            "requested_quantity": quantity,
-            "filled_quantity": qty,
-            "position_opened_at": self.position.opened_at.isoformat(),
-            "stop_price": signal.stop,
-            "target_price": signal.target,
-            "stop_model": signal.stop_model,
-            "option_atr": signal.atr_value,
-            "atr_period": signal.atr_period,
-            "atr_interval": signal.atr_interval,
-            "reward_risk": signal.reward_risk,
-            "mode": CONFIG.mode,
-        })
+        try:
+if CONFIG.mode == "PAPER" and not CONFIG.live_enabled():
+    trade_id = f"{signal.security_id}:{self.position.opened_at.isoformat()}"
+    record_paper_trade_event(trade_id, "paper_entry_filled", {
+        "side": "BUY", "symbol": signal.symbol, "security_id": signal.security_id,
+        "option_type": signal.option_type, "strike": signal.strike,
+        "quantity": qty, "fill_price": entry, "price_basis": "ASK",
+        "stop_price": signal.stop, "target_price": signal.target,
+        "probability": signal.probability, "fair_value": signal.fair_value,
+        "expected_value": signal.expected_value, "net_expected_value": signal.net_expected_value,
+        "score": signal.score, "score_components": signal.score_components,
+        "checks": signal.checks, "signal_reason": signal.reason,
+        "market_phase": signal.market_phase, "direction_bias": signal.direction_bias,
+        "stop_model": signal.stop_model, "option_atr": signal.atr_value,
+        "atr_period": signal.atr_period, "atr_interval": signal.atr_interval,
+        "reward_risk": signal.reward_risk,
+        "position_opened_at": self.position.opened_at.isoformat(),
+    })
+    record_audit_event("paper_order_simulated", {
+        "side": "BUY",
+        "simulated": True,
+        "broker_order_submitted": False,
+        "fill_model": "BUY_AT_OPTION_ASK",
+        "price_basis": "ASK",
+        "symbol": signal.symbol,
+        "security_id": signal.security_id,
+        "option_type": signal.option_type,
+        "strike": signal.strike,
+        "quantity": qty,
+        "fill_price": entry,
+        "notional": entry * qty,
+        "position_opened_at": self.position.opened_at.isoformat(),
+        "stop_price": signal.stop,
+        "target_price": signal.target,
+        "stop_model": signal.stop_model,
+        "option_atr": signal.atr_value,
+        "atr_period": signal.atr_period,
+        "atr_interval": signal.atr_interval,
+        "reward_risk": signal.reward_risk,
+        "probability": signal.probability,
+        "fair_value": signal.fair_value,
+        "expected_value": signal.expected_value,
+        "net_expected_value": signal.net_expected_value,
+        "score": signal.score,
+        "score_components": signal.score_components,
+        "market_phase": signal.market_phase,
+        "direction_bias": signal.direction_bias,
+        "signal_reason": signal.reason,
+        "checks": signal.checks,
+        "charges_status": "NOT_ESTIMATED",
+    })
+record_audit_event("entry_filled", {
+    "symbol": signal.symbol,
+    "security_id": signal.security_id,
+    "option_type": signal.option_type,
+    "strike": signal.strike,
+    "entry_price": entry,
+    "requested_quantity": quantity,
+    "filled_quantity": qty,
+    "position_opened_at": self.position.opened_at.isoformat(),
+    "stop_price": signal.stop,
+    "target_price": signal.target,
+    "stop_model": signal.stop_model,
+    "option_atr": signal.atr_value,
+    "atr_period": signal.atr_period,
+    "atr_interval": signal.atr_interval,
+    "reward_risk": signal.reward_risk,
+    "mode": CONFIG.mode,
+})
+        except Exception as exc:
+            self._trip_runtime_hold(f"PAPER entry journal/audit persistence failed: {type(exc).__name__}")
+            # The position was already durably persisted. Return it as open and
+            # keep managing exits; the safety hold prevents subsequent entries.
+            return self.position
+
         return self.position
 
     async def exit(self, price: float, reason: str, price_basis: str = "UNSPECIFIED") -> Position | None:
