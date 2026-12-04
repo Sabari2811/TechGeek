@@ -193,3 +193,17 @@ def test_execution_boundary_rejects_invalid_signal_values(field, value, message)
     with pytest.raises(RuntimeError, match=message):
         ExecutionEngine._validate_mandatory_checks(signal)
 
+def test_execution_boundary_honors_configured_option_atr_period(monkeypatch):
+    from types import SimpleNamespace
+    from app import execution
+
+    monkeypatch.setattr(execution, "CONFIG", SimpleNamespace(option_atr_period=10))
+    signal = make_signal()
+    signal.stop_model = "OPTION_PREMIUM_ATR"
+    signal.atr_value = 2.5
+    signal.atr_period = 10
+    signal.atr_interval = "5minute"
+    signal.checks["Option premium ATR"] = True
+
+    ExecutionEngine._validate_mandatory_checks(signal)
+
