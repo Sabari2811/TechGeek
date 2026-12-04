@@ -156,6 +156,7 @@ async def run():
         "failed to persist open PAPER position" in switch_reason
         or "failed to persist partially open PAPER position" in switch_reason
         or "failed to clear closed PAPER position state" in switch_reason
+        or "failed to persist closed PAPER trade ledger" in switch_reason
     )
     if persistence_recovery_failure:
         monitor_only = True
@@ -247,7 +248,33 @@ async def run():
     # checks have passed. A recovered position is deliberately marked stale.
     if CONFIG.mode == "PAPER" and not monitor_only:
         try:
-            execution.position = load_open_position(datetime.now(IST).date())
+            restored_position = load_open_position(datetime.now(IST).date())
+            if restored_position is not None and any(
+                trade.symbol == restored_position.signal.symbol
+                and trade.opened_at == restored_position.opened_at
+                for trade in closed_trades
+            ):
+                # A crash may occur after the closed-trade ledger is saved but
+                # before the separate open-position file is cleared. Do not
+                # restore a position already represented as closed.
+                monitor_only = True
+                hold_reason = (
+                    "PAPER CLOSE RECOVERY SAFETY HOLD — session ledger records this "
+                    "position as closed but open-position state still exists; manual review required."
+                )
+                Terminal.set_safety_hold(True, hold_reason)
+                execution.position = None
+                try:
+                    record_audit_event("paper_close_recovery_conflict", {
+                        "symbol": restored_position.signal.symbol,
+                        "security_id": restored_position.signal.security_id,
+                        "opened_at": restored_position.opened_at.isoformat(),
+                        "manual_review_required": True,
+                    })
+                except Exception:
+                    pass
+            else:
+                execution.position = restored_position
         except ValueError as exc:
             monitor_only = True
             hold_reason = f"PAPER POSITION RECOVERY SAFETY HOLD — {exc}"
