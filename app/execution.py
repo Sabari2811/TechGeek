@@ -222,7 +222,8 @@ class ExecutionEngine:
             required = required + ("Option premium ATR",)
             if (not isinstance(signal.atr_value, (int, float))
                     or not math.isfinite(signal.atr_value) or signal.atr_value <= 0
-                    or signal.atr_period != 14 or signal.atr_interval != "5minute"
+                    or signal.atr_period != getattr(CONFIG, "option_atr_period", 14)
+                    or signal.atr_interval != "5minute"
                     or not (0 < signal.stop < signal.entry < signal.target)):
                 raise RuntimeError("Entry blocked: invalid option-premium ATR stop model")
         failed = [name for name in required if checks.get(name) is not True]
