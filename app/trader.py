@@ -65,6 +65,17 @@ def _exit_price_estimate_transition(
     return None, None
 
 
+def _closed_trade_matches_position(position, closed_trades) -> bool:
+    """Detect a crash-recovery overlap between the closed ledger and open state."""
+    if position is None:
+        return False
+    return any(
+        trade.symbol == position.signal.symbol
+        and trade.opened_at == position.opened_at
+        for trade in closed_trades
+    )
+
+
 def _pre_execution_gate(
     quote_timestamp: datetime | None,
     now: datetime,
@@ -249,11 +260,7 @@ async def run():
     if CONFIG.mode == "PAPER" and not monitor_only:
         try:
             restored_position = load_open_position(datetime.now(IST).date())
-            if restored_position is not None and any(
-                trade.symbol == restored_position.signal.symbol
-                and trade.opened_at == restored_position.opened_at
-                for trade in closed_trades
-            ):
+            if _closed_trade_matches_position(restored_position, closed_trades):
                 # A crash may occur after the closed-trade ledger is saved but
                 # before the separate open-position file is cleared. Do not
                 # restore a position already represented as closed.
