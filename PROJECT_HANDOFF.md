@@ -478,3 +478,13 @@ No live order routing was enabled or used during these changes.
 - The first integrated CI run exposed five stale test assumptions: fixtures omitted the newly mandatory quote/liquidity/microstructure/risk checks, and one legacy test expected non-PAPER execution to create a simulated position. Updated those fixtures and changed the non-PAPER test to assert rejection, matching the permanent PAPER-only execution boundary.
 - Latest GitHub Actions run for the updated PR #47 head passed: 253 tests on each of Python 3.11, 3.12 and 3.14; compilation and dependency installation also passed.
 - Windows-local validation remains outstanding. Do not merge PR #47 or start the application until the user runs the Windows test suite against the updated feature branch and confirms the result. No live routing, kill-switch state, position state, order journal or campaign files were modified.
+
+
+## 2026-12-04 — Fresh PAPER campaign isolation and prior-position guard
+
+- Prepared a new isolated campaign identity: `2026-12-04-paper`, with data root `.quantnifty/campaigns/2026-12-04-paper`. Historical campaign directories, order journals, paper-trade journals, audits, reports and kill-switch files are preserved; no historical files are deleted, moved, or edited.
+- The existing campaign-scoped `DATA_ROOT` design keeps new order journals and the new campaign kill switch separate from prior campaign data. An absent new-campaign kill-switch file retains the existing documented default-off behavior; this does not edit or clear any historical kill-switch file.
+- Added a startup guard that scans the legacy root and sibling campaign directories for persisted `open_position.json` state. Any prior campaign position file blocks fresh-campaign startup pending review. The active campaign's own position file is excluded so ordinary restart recovery remains supported.
+- Existing mandatory mathematical, liquidity, quote freshness, microstructure, spread, risk and session checks remain unchanged and enforced. Liquidity protection is not disabled.
+- Real-money broker routing remains hard-disabled; this campaign is PAPER simulation only. No broker order endpoint is called by the fresh-session setup.
+- Validation status: GitHub Actions run `47306478127` passed compile and all **256 tests** on Python 3.11, 3.12 and 3.14. Windows-local tests and prior-position inventory remain required before startup. No app startup, local `.env` modification, kill-switch mutation, journal deletion, deployment or merge performed.
