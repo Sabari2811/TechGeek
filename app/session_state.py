@@ -91,7 +91,13 @@ def _load_session_payload(today: date) -> dict | None:
     state_date = payload.get("date")
     if not isinstance(state_date, str):
         raise ValueError("session state is missing a valid date; manual review required")
-    if state_date != today.isoformat():
+    try:
+        parsed_date = date.fromisoformat(state_date)
+    except ValueError as exc:
+        raise ValueError("session state contains an invalid date; manual review required") from exc
+    if parsed_date.isoformat() != state_date:
+        raise ValueError("session state contains a non-canonical date; manual review required")
+    if parsed_date != today:
         return None
     return payload
 
