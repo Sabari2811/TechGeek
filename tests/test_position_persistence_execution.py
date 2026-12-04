@@ -125,3 +125,22 @@ def test_paper_exit_rejects_invalid_price_without_mutating_position(
     assert position.exit_filled_quantity == 0
     assert position.exit_proceeds == 0
 
+def test_paper_entry_journal_failure_keeps_durable_position_and_holds_new_entries(
+    tmp_path, monkeypatch, isolated_execution_paper_journal
+):
+    setup_isolated_state(monkeypatch, tmp_path)
+
+    def fail_entry_journal(*args, **kwargs):
+        raise OSError("simulated paper journal disk failure")
+
+    monkeypatch.setattr(execution_module, "record_paper_trade_event", fail_entry_journal)
+    engine = ExecutionEngine(NoBrokerOrders())
+
+    position = asyncio.run(engine.enter(make_signal(), 65))
+
+    assert position is engine.position
+    assert position.quantity == 65
+    assert session_state.load_open_position(position.opened_at.date()) is not None
+    assert engine.runtime_hold_reason
+    assert kill_switch.status()[0] is True
+
