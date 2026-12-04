@@ -487,12 +487,12 @@ class ExecutionEngine:
                 try:
                     save_open_position(p, p.opened_at.date())
                 except Exception as exc:
-                    set_kill_switch(True, "failed to persist partially open PAPER position")
-                    record_audit_event("position_persistence_failed", {
-                        "stage": "partial_exit", "symbol": p.signal.symbol,
-                        "security_id": p.signal.security_id,
-                        "remaining_quantity": p.quantity, "error": str(exc),
-                    })
+                    (
+                        p.quantity, p.exit_filled_quantity, p.exit_proceeds,
+                        p.exit_order_count, p.exit_reason, p.exit_price,
+                    ) = old_position_state
+                    self.position = p
+                    self._trip_runtime_hold("failed to persist partially open PAPER position")
                     raise RuntimeError(
                         "Remaining PAPER position could not be durably persisted; entry kill switch enabled"
                     ) from exc
@@ -537,11 +537,7 @@ class ExecutionEngine:
             try:
                 clear_open_position()
             except Exception as exc:
-                set_kill_switch(True, "failed to clear closed PAPER position state")
-                record_audit_event("position_persistence_failed", {
-                    "stage": "close", "symbol": p.signal.symbol,
-                    "security_id": p.signal.security_id, "error": str(exc),
-                })
+                self._trip_runtime_hold("failed to clear closed PAPER position state")
                 raise RuntimeError(
                     "Closed PAPER position state could not be cleared; entry kill switch enabled"
                 ) from exc
