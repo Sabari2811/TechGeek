@@ -65,6 +65,39 @@ def _exit_price_estimate_transition(
     return None, None
 
 
+def _closed_trade_matches_position(position, closed_trades) -> bool:
+    """Detect a crash-recovery overlap between the closed ledger and open state."""
+    if position is None:
+        return False
+    return any(
+        trade.symbol == position.signal.symbol
+        and trade.opened_at == position.opened_at
+        for trade in closed_trades
+    )
+
+
+def _pre_execution_gate(
+    quote_timestamp: datetime | None,
+    now: datetime,
+    stale_seconds: float,
+    risk_allowed: bool,
+    risk_reason: str,
+) -> tuple[bool, str, float | None]:
+    """Recheck session/risk and quote age immediately before a PAPER entry."""
+    if not risk_allowed:
+        return False, f"risk/session gate changed before execution: {risk_reason}", None
+    if quote_timestamp is None:
+        return False, "selected option quote timestamp is unavailable", None
+    stamp = quote_timestamp
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=IST)
+    current = now if now.tzinfo is not None else now.replace(tzinfo=IST)
+    age = max(0.0, (current - stamp).total_seconds())
+    if age > stale_seconds:
+        return False, f"selected option quote became stale before execution ({age:.3f}s)", age
+    return True, "", age
+
+
 def _runtime_git_revision() -> str | None:
     """Identify the source revision used by this running process when possible."""
     configured = os.environ.get("APP_GIT_SHA", "").strip()
@@ -134,6 +167,7 @@ async def run():
         "failed to persist open PAPER position" in switch_reason
         or "failed to persist partially open PAPER position" in switch_reason
         or "failed to clear closed PAPER position state" in switch_reason
+        or "failed to persist closed PAPER trade ledger" in switch_reason
     )
     if persistence_recovery_failure:
         monitor_only = True
@@ -187,10 +221,28 @@ async def run():
 
     client = IndstocksClient()
     state = MarketState()
-    closed_trades = load_today_trades(datetime.now(IST).date())
-    # Restore only today's spot observations. Options, positions and secrets are
-    # intentionally never persisted, so a restart cannot resurrect stale orders.
-    state.spot_history = load_today(datetime.now(IST).date())
+    session_today = datetime.now(IST).date()
+    try:
+        closed_trades = load_today_trades(session_today)
+        # Restore only today's spot observations. Options, positions and secrets
+        # are intentionally never persisted, so a restart cannot resurrect stale orders.
+        state.spot_history = load_today(session_today)
+    except ValueError as exc:
+        # A corrupt current-day ledger must not silently reset the daily trade
+        # count or realized loss to zero. Continue only in monitor-only mode.
+        closed_trades = []
+        state.spot_history = []
+        monitor_only = True
+        hold_reason = f"SESSION STATE SAFETY HOLD — {exc}"
+        Terminal.set_safety_hold(True, hold_reason)
+        try:
+            record_audit_event("session_state_recovery_failed", {
+                "reason": str(exc),
+                "state_file": str(DATA_ROOT / "session_state.json"),
+                "manual_review_required": True,
+            })
+        except Exception:
+            pass
     if state.spot_history:
         state.spot = state.spot_history[-1]
     micro_state = MicrostructureState()
@@ -207,7 +259,29 @@ async def run():
     # checks have passed. A recovered position is deliberately marked stale.
     if CONFIG.mode == "PAPER" and not monitor_only:
         try:
-            execution.position = load_open_position(datetime.now(IST).date())
+            restored_position = load_open_position(datetime.now(IST).date())
+            if _closed_trade_matches_position(restored_position, closed_trades):
+                # A crash may occur after the closed-trade ledger is saved but
+                # before the separate open-position file is cleared. Do not
+                # restore a position already represented as closed.
+                monitor_only = True
+                hold_reason = (
+                    "PAPER CLOSE RECOVERY SAFETY HOLD — session ledger records this "
+                    "position as closed but open-position state still exists; manual review required."
+                )
+                Terminal.set_safety_hold(True, hold_reason)
+                execution.position = None
+                try:
+                    record_audit_event("paper_close_recovery_conflict", {
+                        "symbol": restored_position.signal.symbol,
+                        "security_id": restored_position.signal.security_id,
+                        "opened_at": restored_position.opened_at.isoformat(),
+                        "manual_review_required": True,
+                    })
+                except Exception:
+                    pass
+            else:
+                execution.position = restored_position
         except ValueError as exc:
             monitor_only = True
             hold_reason = f"PAPER POSITION RECOVERY SAFETY HOLD — {exc}"
@@ -647,7 +721,7 @@ async def run():
                         )
                         await asyncio.sleep(CONFIG.poll_seconds)
                         continue
-                    closed = await execution.exit(price, "SESSION SQUARE-OFF")
+                    closed = await execute_session_squareoff(execution, price)
                     if closed is None:
                         Terminal.waiting(
                             state.spot,
@@ -1023,6 +1097,31 @@ async def run():
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
+            # API calls above (depth and contract lookup) can consume the
+            # quote freshness budget or cross the entry cutoff. Recheck both
+            # immediately before recording an executable acceptance.
+            final_risk_allowed, final_risk_reason = risk.check_market(state)
+            preflight_ok, preflight_reason, final_quote_age = _pre_execution_gate(
+                quote_timestamp,
+                datetime.now(IST),
+                CONFIG.stale_seconds,
+                final_risk_allowed,
+                final_risk_reason,
+            )
+            if not preflight_ok:
+                record_audit_event("candidate_blocked", {
+                    "symbol": signal.symbol,
+                    "security_id": signal.security_id,
+                    "stage": "pre_execution_preflight",
+                    "reason": preflight_reason,
+                    "quote_age_seconds": final_quote_age,
+                    "stale_seconds": CONFIG.stale_seconds,
+                })
+                Terminal.waiting(state.spot, f"Candidate blocked immediately before execution: {preflight_reason}")
+                await asyncio.sleep(CONFIG.poll_seconds)
+                continue
+            quote_age_seconds = final_quote_age
+
             entry_kill_enabled, entry_kill_reason = kill_switch_status()
             acceptance_event, execution_block_reason = _entry_audit_policy(
                 monitor_only, entry_kill_enabled, entry_kill_reason
@@ -1114,6 +1213,11 @@ async def run():
         Terminal.waiting(state.spot, "Stopped by user.")
     finally:
         await client.close()
+
+
+async def execute_session_squareoff(execution, price):
+    """Execute the PAPER square-off using the already-validated fresh bid."""
+    return await execution.exit(price, "SESSION SQUARE-OFF", price_basis="BID")
 
 
 def squareoff_limit_price(position) -> float | None:

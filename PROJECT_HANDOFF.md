@@ -1,5 +1,15 @@
 # QuantNifty Project Handoff
 
+## Active project status — 2026-12-04
+
+- **Current objective:** prepare a fresh real-time-market-data PAPER campaign for Monday, 2026-12-07. This is simulated trading only; real-money broker order routing remains permanently disabled.
+- **Historical journal reporting rule:** unresolved entries in the legacy historical order journal are excluded from current project progress summaries, readiness scoring, and routine validation checklists. Historical files remain untouched and are not imported into the fresh campaign. The active campaign's own newly generated order journal remains subject to the existing fail-closed reconciliation safeguards.
+- **Current baseline:** PR #49 merged to `main` at `c995c2b4c61298719d5c36c45aac6a4fb1d99842`; the user reported Windows compile success and **256 passing tests**. GitHub Actions run `47308948704` passed on the merge commit.
+- **Readiness work:** branch `feat/monday-paper-readiness`; see `docs/MONDAY_PAPER_READINESS.md` for the scope, confirmed code findings, and Monday go/no-go gates.
+- **Do not start the application** until the active campaign configuration, prior-position guard, active-campaign kill switch, market-data integrity, and exact-commit validations have been reviewed and the user explicitly approves startup.
+- **Never call broker order submission or cancellation endpoints.** Do not weaken the five-level microstructure gate, mathematical checklist, risk controls, or new-session reconciliation protections to make the Monday target.
+
+
 ## Scope and safety
 - Repository: `Sabari2811/TechGeek`
 - Working branch: `fix/execution-safety-audit`

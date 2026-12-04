@@ -108,3 +108,112 @@ def test_non_paper_mode_does_not_write_paper_position_state(tmp_path, monkeypatc
         asyncio.run(engine.enter(make_signal(), 65))
 
     assert not (tmp_path / "open_position.json").exists()
+
+@pytest.mark.parametrize("bad_price", [0, -1, float("nan"), float("inf"), "not-a-price"])
+def test_paper_exit_rejects_invalid_price_without_mutating_position(
+    bad_price, tmp_path, monkeypatch, isolated_execution_paper_journal
+):
+    setup_isolated_state(monkeypatch, tmp_path)
+    engine = ExecutionEngine(NoBrokerOrders())
+    position = asyncio.run(engine.enter(make_signal(), 65))
+
+    with pytest.raises(ValueError, match="positive finite number"):
+        asyncio.run(engine.exit(bad_price, "TEST EXIT", price_basis="BID"))
+
+    assert engine.position is position
+    assert position.quantity == 65
+    assert position.exit_filled_quantity == 0
+    assert position.exit_proceeds == 0
+
+def test_paper_entry_journal_failure_keeps_durable_position_and_holds_new_entries(
+    tmp_path, monkeypatch, isolated_execution_paper_journal
+):
+    setup_isolated_state(monkeypatch, tmp_path)
+
+    def fail_entry_journal(*args, **kwargs):
+        raise OSError("simulated paper journal disk failure")
+
+    monkeypatch.setattr(execution_module, "record_paper_trade_event", fail_entry_journal)
+    engine = ExecutionEngine(NoBrokerOrders())
+
+    position = asyncio.run(engine.enter(make_signal(), 65))
+
+    assert position is engine.position
+    assert position.quantity == 65
+    assert session_state.load_open_position(position.opened_at.date()) is not None
+    assert engine.runtime_hold_reason
+    assert kill_switch.status()[0] is True
+
+def test_paper_exit_journal_failure_keeps_closed_ledger_and_holds_next_entry(
+    tmp_path, monkeypatch, isolated_execution_paper_journal
+):
+    setup_isolated_state(monkeypatch, tmp_path)
+    monkeypatch.setattr(session_state, "STATE_PATH", tmp_path / "session_state.json")
+    original_writer = execution_module.record_paper_trade_event
+
+    def fail_exit_event(trade_id, event, details=None):
+        if event == "paper_exit_filled":
+            raise OSError("simulated exit journal disk failure")
+        return original_writer(trade_id, event, details)
+
+    monkeypatch.setattr(execution_module, "record_paper_trade_event", fail_exit_event)
+    engine = ExecutionEngine(NoBrokerOrders())
+    position = asyncio.run(engine.enter(make_signal(), 65))
+
+    closed = asyncio.run(engine.exit(140.0, "TARGET", price_basis="BID"))
+
+    assert closed is not None
+    assert engine.position is None
+    assert not (tmp_path / "open_position.json").exists()
+    assert len(session_state.load_today_trades(position.opened_at.date())) == 1
+    assert engine.runtime_hold_reason
+    assert kill_switch.status()[0] is True
+
+
+def test_closed_trade_ledger_persistence_failure_rolls_back_position_and_holds(
+    tmp_path, monkeypatch, isolated_execution_paper_journal
+):
+    setup_isolated_state(monkeypatch, tmp_path)
+    engine = ExecutionEngine(NoBrokerOrders())
+    position = asyncio.run(engine.enter(make_signal(), 65))
+
+    def fail_ledger_write(*args, **kwargs):
+        raise OSError("simulated session ledger disk failure")
+
+    monkeypatch.setattr(execution_module, "save_today", fail_ledger_write)
+
+    with pytest.raises(RuntimeError, match="trade ledger could not be durably persisted"):
+        asyncio.run(engine.exit(140.0, "TARGET", price_basis="BID"))
+
+    assert engine.position is position
+    assert position.quantity == 65
+    assert position.exit_filled_quantity == 0
+    assert position.exit_proceeds == 0
+    assert session_state.load_open_position(position.opened_at.date()) is not None
+    assert engine.closed_trades == []
+    assert engine.runtime_hold_reason
+    assert kill_switch.status()[0] is True
+
+def test_closed_trade_ledger_conflict_is_detected_for_restored_position():
+    from datetime import datetime
+    from types import SimpleNamespace
+    from app.trader import _closed_trade_matches_position
+
+    opened_at = datetime.fromisoformat("2026-12-07T10:00:00+05:30")
+    position = SimpleNamespace(
+        signal=SimpleNamespace(symbol="NIFTY-25000-CE"),
+        opened_at=opened_at,
+    )
+    matching_trade = SimpleNamespace(
+        symbol="NIFTY-25000-CE",
+        opened_at=opened_at,
+    )
+    unrelated_trade = SimpleNamespace(
+        symbol="NIFTY-25000-PE",
+        opened_at=opened_at,
+    )
+
+    assert _closed_trade_matches_position(position, [matching_trade]) is True
+    assert _closed_trade_matches_position(position, [unrelated_trade]) is False
+    assert _closed_trade_matches_position(None, [matching_trade]) is False
+

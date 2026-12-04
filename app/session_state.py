@@ -78,34 +78,57 @@ def _dict_to_trade(value: object) -> TradeRecord | None:
     return record
 
 
-def load_today(today: date | None = None) -> list[float]:
-    today = today or date.today()
+def _load_session_payload(today: date) -> dict | None:
+    """Load today's session state; unreadable current state must fail closed."""
     try:
         payload = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, json.JSONDecodeError, TypeError, ValueError):
-        return []
+    except FileNotFoundError:
+        return None
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise ValueError("session state is unreadable; manual review required") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("session state has an invalid top-level structure; manual review required")
+    state_date = payload.get("date")
+    if not isinstance(state_date, str):
+        raise ValueError("session state is missing a valid date; manual review required")
+    try:
+        parsed_date = date.fromisoformat(state_date)
+    except ValueError as exc:
+        raise ValueError("session state contains an invalid date; manual review required") from exc
+    if parsed_date.isoformat() != state_date:
+        raise ValueError("session state contains a non-canonical date; manual review required")
+    if parsed_date != today:
+        return None
+    return payload
 
-    if not isinstance(payload, dict) or payload.get("date") != today.isoformat():
+
+def load_today(today: date | None = None) -> list[float]:
+    today = today or date.today()
+    payload = _load_session_payload(today)
+    if payload is None:
         return []
-    return _clean_prices(payload.get("spot_history"))
+    raw = payload.get("spot_history", [])
+    if not isinstance(raw, list):
+        raise ValueError("today's spot history has an invalid structure; manual review required")
+    return _clean_prices(raw)
 
 
 def load_today_trades(today: date | None = None) -> list[TradeRecord]:
     today = today or date.today()
-    try:
-        payload = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, OSError, json.JSONDecodeError, TypeError, ValueError):
-        return []
-    if not isinstance(payload, dict) or payload.get("date") != today.isoformat():
+    payload = _load_session_payload(today)
+    if payload is None:
         return []
     raw = payload.get("closed_trades", [])
     if not isinstance(raw, list):
-        return []
+        raise ValueError("today's closed-trade ledger has an invalid structure; manual review required")
     trades = []
-    for value in raw[-MAX_TRADES:]:
+    for index, value in enumerate(raw[-MAX_TRADES:]):
         trade = _dict_to_trade(value)
-        if trade is not None:
-            trades.append(trade)
+        if trade is None:
+            raise ValueError(
+                f"today's closed-trade ledger contains an invalid record at index {index}; manual review required"
+            )
+        trades.append(trade)
     return trades
 
 
