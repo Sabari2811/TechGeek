@@ -194,3 +194,26 @@ def test_closed_trade_ledger_persistence_failure_rolls_back_position_and_holds(
     assert engine.runtime_hold_reason
     assert kill_switch.status()[0] is True
 
+def test_closed_trade_ledger_conflict_is_detected_for_restored_position():
+    from datetime import datetime
+    from types import SimpleNamespace
+    from app.trader import _closed_trade_matches_position
+
+    opened_at = datetime.fromisoformat("2026-12-07T10:00:00+05:30")
+    position = SimpleNamespace(
+        signal=SimpleNamespace(symbol="NIFTY-25000-CE"),
+        opened_at=opened_at,
+    )
+    matching_trade = SimpleNamespace(
+        symbol="NIFTY-25000-CE",
+        opened_at=opened_at,
+    )
+    unrelated_trade = SimpleNamespace(
+        symbol="NIFTY-25000-PE",
+        opened_at=opened_at,
+    )
+
+    assert _closed_trade_matches_position(position, [matching_trade]) is True
+    assert _closed_trade_matches_position(position, [unrelated_trade]) is False
+    assert _closed_trade_matches_position(None, [matching_trade]) is False
+
