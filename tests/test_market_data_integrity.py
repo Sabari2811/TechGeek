@@ -1,10 +1,12 @@
 import asyncio
+import json
+import pytest
 from types import SimpleNamespace
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from app.market import IndstocksClient, _extract_live_quote, load_chain_into_state, quote_source_consistency
+from app.market import IndstocksClient, _extract_live_quote, decode_websocket_frame, load_chain_into_state, quote_source_consistency
 from app.models import MarketState, OptionQuote
 
 
@@ -374,3 +376,16 @@ def test_order_trades_rejects_undocumented_numeric_order_id_without_http_call():
         await client.close()
 
     asyncio.run(scenario())
+
+def test_websocket_frame_decoder_unwraps_double_encoded_json():
+    payload = {"mode": "ltp", "security_id": "123", "ltp": 100.5}
+    nested = json.dumps(json.dumps(payload))
+    assert decode_websocket_frame(nested) == payload
+    assert decode_websocket_frame(json.dumps(payload).encode("utf-8")) == payload
+
+
+@pytest.mark.parametrize("raw", ["not-json", "123", "[]", json.dumps(json.dumps(json.dumps({"x": 1})))])
+def test_websocket_frame_decoder_rejects_invalid_or_overwrapped_frames(raw):
+    with pytest.raises((ValueError, json.JSONDecodeError)):
+        decode_websocket_frame(raw)
+
