@@ -647,7 +647,7 @@ async def run():
                         )
                         await asyncio.sleep(CONFIG.poll_seconds)
                         continue
-                    closed = await execution.exit(price, "SESSION SQUARE-OFF")
+                    closed = await execute_session_squareoff(execution, price)
                     if closed is None:
                         Terminal.waiting(
                             state.spot,
@@ -1114,6 +1114,11 @@ async def run():
         Terminal.waiting(state.spot, "Stopped by user.")
     finally:
         await client.close()
+
+
+async def execute_session_squareoff(execution, price):
+    """Execute the PAPER square-off using the already-validated fresh bid."""
+    return await execution.exit(price, "SESSION SQUARE-OFF", price_basis="BID")
 
 
 def squareoff_limit_price(position) -> float | None:
