@@ -21,3 +21,22 @@ def test_squareoff_rejects_missing_zero_or_invalid_bid():
 
 def test_squareoff_rejects_missing_position():
     assert squareoff_limit_price(None) is None
+
+def test_session_squareoff_passes_bid_price_basis():
+    import asyncio
+    from app.trader import execute_session_squareoff
+
+    class FakeExecution:
+        def __init__(self):
+            self.call = None
+
+        async def exit(self, price, reason, price_basis="UNSPECIFIED"):
+            self.call = (price, reason, price_basis)
+            return "closed"
+
+    execution = FakeExecution()
+    result = asyncio.run(execute_session_squareoff(execution, 99.5))
+
+    assert result == "closed"
+    assert execution.call == (99.5, "SESSION SQUARE-OFF", "BID")
+
