@@ -6,7 +6,7 @@
 - A no-signal scan shows evaluated/ready/rejected counts, the most frequent blocking reason, and one representative rejected candidate with its measured value and required threshold.
 - Selected-candidate rejection paths show concise actual-versus-required details for regime direction, quote age, spread, option ATR, five-level microstructure, quote consistency, lot size, position sizing, remaining daily risk, and final preflight.
 - Added tests/test_terminal_rejections.py for concise scan output, measured rejection details, and failed-gate-only summaries.
-- Validation of this terminal-output change is pending. The user's earlier local result of 303 passing tests was for the preceding branch head, before these terminal changes; rerun compile and the full test suite on the current head before merge.
+- Validation confirmed by the user on the current terminal-output branch: `python -m compileall -q app backtest tests` completed cleanly and `python -m pytest -q` reported **303 passed in 9.98s** (0 failures).
 - PAPER-only execution and disabled live-broker-routing invariants are unchanged. No journal, position, kill-switch, or trading thresholds were modified.
 
 
