@@ -1,3 +1,12 @@
+## NIFTY historical candle feed diagnostics — 2026-12-10
+
+- Investigated the PAPER startup log: NIFTY spot LTP updates were arriving, but the independent historical 5-minute and 15-minute regime feeds parsed to zero completed candles. The classifier correctly failed closed and submitted no order.
+- Expanded `_candle_feed_diagnostics` to distinguish unsuccessful/malformed provider envelopes, absent instrument keys, empty candle arrays, invalid timestamps, epoch-millisecond versus epoch-second timestamp mismatch, wrong-session/date rows, off-interval rows, and incomplete bars. It records raw versus parser-accepted completed-bar counts and safe sample metadata; it does not log tokens or full market payloads.
+- Updated the rejection renderer to wrap actual and required diagnostic text instead of truncating it mid-word.
+- The reported private research upload HTTP 404 is separate from the trading data path: research upload is best-effort and exceptions are caught without changing risk, kill-switch, or execution state. The local `GH_RESEARCH_REPOSITORY` must point to an existing private repository, or both research-sync environment variables should be unset to disable the optional upload.
+- No feed data was fabricated, no gate was weakened, no order was submitted, and no journal, position, campaign, or kill-switch state was changed.
+- Next validation: run compile and full pytest locally, then start PAPER mode only during the next NSE session and share the now-untruncated feed diagnostics. Do not merge or enable live routing until the provider envelope and parser counts identify a valid fix.
+
 # QuantNifty Project Handoff
 
 ## Terminal rejection diagnostics — 2026-12-10
