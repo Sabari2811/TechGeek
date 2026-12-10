@@ -46,7 +46,7 @@ def _candle_feed_diagnostics(
     counts = {
         "malformed_rows": 0, "invalid_timestamps": 0,
         "timestamp_unit_mismatch": 0, "wrong_session_or_date": 0,
-        "off_interval": 0, "incomplete_bars": 0,
+        "off_interval": 0, "incomplete_bars": 0, "invalid_ohlc": 0,
     }
     now = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=IST)
     for row in rows:
@@ -77,6 +77,14 @@ def _candle_feed_diagnostics(
             continue
         if stamp.timestamp() + interval_seconds > now.timestamp():
             counts["incomplete_bars"] += 1
+        try:
+            o, high, low, close = (float(row[field]) for field in ("o", "h", "l", "c"))
+            valid_prices = all(math.isfinite(value) and value > 0 for value in (o, high, low, close))
+            valid_range = valid_prices and high >= max(o, low, close) and low <= min(o, high, close)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            valid_range = False
+        if not valid_range:
+            counts["invalid_ohlc"] += 1
     try:
         parsed_count = len(parse_candles(
             payload, security_id, now, segment=segment,
@@ -571,11 +579,13 @@ async def run():
                             " | 5m feed: "
                             f"success={feed5['success']} key={feed5['key_present']} "
                             f"raw={feed5['raw_rows']} parsed={feed5['parsed_completed_rows']} "
-                            f"ts={feed5['timestamp_unit']} ms_mismatch={feed5['timestamp_unit_mismatch']}; "
+                            f"ts={feed5['timestamp_unit']} ms_mismatch={feed5['timestamp_unit_mismatch']} "
+                            f"keys={feed5['available_keys']} fields={feed5['sample_fields']}; "
                             "15m feed: "
                             f"success={feed15['success']} key={feed15['key_present']} "
                             f"raw={feed15['raw_rows']} parsed={feed15['parsed_completed_rows']} "
-                            f"ts={feed15['timestamp_unit']} ms_mismatch={feed15['timestamp_unit_mismatch']}"
+                            f"ts={feed15['timestamp_unit']} ms_mismatch={feed15['timestamp_unit_mismatch']} "
+                            f"keys={feed15['available_keys']} fields={feed15['sample_fields']}"
                         )
                 except Exception as regime_exc:
                     regime_result = {
