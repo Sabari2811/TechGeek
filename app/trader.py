@@ -951,7 +951,7 @@ async def run():
                     "reason": "selected option direction does not match confirmed NIFTY regime",
                     "regime": regime_result,
                 })
-                Terminal.waiting(state.spot, "Candidate rejected: option direction conflicts with the 15m/5m market regime.")
+                Terminal.rejected(state.spot, signal.symbol, "Direction alignment", regime_result.get("direction", "UNKNOWN"), "match selected option side")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -973,7 +973,7 @@ async def run():
                     "quote_age_seconds": quote_age_seconds,
                     "stale_seconds": CONFIG.stale_seconds,
                 })
-                Terminal.waiting(state.spot, "Candidate rejected: option quote is missing or stale.")
+                Terminal.rejected(state.spot, signal.symbol, "Option quote freshness", "missing" if quote_age_seconds is None else f"{quote_age_seconds:.2f}s", f"≤ {CONFIG.stale_seconds:.2f}s")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
             if q.ask <= 0 or q.spread_pct > CONFIG.max_spread_pct:
@@ -991,7 +991,7 @@ async def run():
                     "max_spread_pct": CONFIG.max_spread_pct,
                     "checks": checks,
                 })
-                Terminal.waiting(state.spot, "Candidate rejected by execution-quality guard.", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Bid-ask spread", f"{q.spread_pct:.2%} (bid ₹{q.bid:.2f} / ask ₹{q.ask:.2f})", f"≤ {CONFIG.max_spread_pct:.2%}")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1003,7 +1003,7 @@ async def run():
                     "atr_period": CONFIG.option_atr_period,
                     "atr_interval": "5minute", "bars_used": q.atr_bars_used,
                 })
-                Terminal.waiting(state.spot, "NO TRADE — selected option premium ATR is not ready.", {"Option premium ATR": False})
+                Terminal.rejected(state.spot, signal.symbol, "Option premium ATR", f"₹{q.atr_5m:.2f}; {q.atr_reason}", f"ready {CONFIG.option_atr_period}-period / 5-minute")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1105,7 +1105,7 @@ async def run():
                     "normalized_depth": raw_depth,
                     "checks": checks,
                 })
-                Terminal.waiting(state.spot, reason_text, checks)
+                Terminal.rejected(state.spot, signal.symbol, "Five-level microstructure", micro_reason, "confirmed")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1118,7 +1118,7 @@ async def run():
                     "details": quote_consistency_details,
                     "checks": checks,
                 })
-                Terminal.waiting(state.spot, f"Candidate rejected: {quote_consistency_reason}.", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Quote source consistency", quote_consistency_reason, "consistent within configured tolerance")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1132,7 +1132,7 @@ async def run():
 
             lot_size = await client.contract_lot_size(expiry, signal.strike, signal.option_type, signal.security_id)
             if lot_size <= 0:
-                Terminal.waiting(state.spot, "Candidate rejected: lot size unavailable", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Contract lot size", str(lot_size), "valid lot size > 0")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1140,7 +1140,7 @@ async def run():
             qty = cap_quantity_to_lots(raw_qty, lot_size, CONFIG.max_lots_per_trade)
             if qty <= 0:
                 record_audit_event("candidate_blocked", {"symbol": signal.symbol, "security_id": signal.security_id, "stage": "quantity", "reason": "risk-sized quantity is below one contract lot", "raw_quantity": raw_qty, "lot_size": lot_size, "max_lots": CONFIG.max_lots_per_trade, "checks": checks})
-                Terminal.waiting(state.spot, "Candidate rejected: position size is below one lot", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Position sizing", f"quantity={qty}; raw={raw_qty}; lot={lot_size}", "at least one valid lot")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1149,7 +1149,7 @@ async def run():
             )
             if not risk_allowed:
                 record_audit_event("candidate_blocked", {"symbol": signal.symbol, "security_id": signal.security_id, "stage": "daily_remaining_risk", "reason": "planned stop risk exceeds remaining daily loss allowance", "planned_stop_risk": planned_risk, "remaining_daily_loss_budget": remaining_risk, "realized_pnl": risk.state.realized_pnl, "max_daily_loss": CONFIG.max_daily_loss, "quantity": qty, "entry": signal.entry, "stop": signal.stop, "checks": checks})
-                Terminal.waiting(state.spot, f"Candidate rejected: planned stop risk ₹{planned_risk:.2f} exceeds remaining daily loss budget ₹{remaining_risk:.2f}.", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Remaining daily risk", f"planned ₹{planned_risk:.2f}", f"≤ remaining ₹{remaining_risk:.2f}")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1173,7 +1173,7 @@ async def run():
                     "quote_age_seconds": final_quote_age,
                     "stale_seconds": CONFIG.stale_seconds,
                 })
-                Terminal.waiting(state.spot, f"Candidate blocked immediately before execution: {preflight_reason}")
+                Terminal.rejected(state.spot, signal.symbol, "Final preflight", preflight_reason, "risk/session approved and quote fresh")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
             quote_age_seconds = final_quote_age
