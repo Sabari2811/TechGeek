@@ -131,9 +131,13 @@ class Terminal:
     def rejected(spot: float, symbol: str, check: str, actual: str, required: str):
         """Render one concise, measured rejection without dumping the full checklist."""
         Terminal._header(spot)
+        symbol_text = " ".join(str(symbol).split())[:42]
+        check_text = " ".join(str(check).split())[:32]
+        actual_text = " ".join(str(actual).split())[:88]
+        required_text = " ".join(str(required).split())[:64]
         print("\nSIGNAL")
-        print(f"  {Terminal._paint('● REJECTED', RED)} | {symbol}")
-        print(f"  Failed: {check} | Actual: {actual} | Required: {required}")
+        print(f"  {Terminal._paint('● REJECTED', RED)} | {symbol_text}")
+        print(f"  Failed: {check_text} | Actual: {actual_text} | Required: {required_text}")
         print("  NO ORDER — waiting for the next valid candidate.")
 
     @staticmethod
