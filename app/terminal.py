@@ -115,62 +115,134 @@ class Terminal:
         Terminal._trade_state()
 
     @staticmethod
+    def _check_summary(checks) -> str:
+        if not isinstance(checks, dict) or not checks:
+            return ""
+        passed = sum(value is True for value in checks.values())
+        total = len(checks)
+        failed = [str(name) for name, value in checks.items() if value is not True]
+        if failed:
+            names = ", ".join(failed[:2])
+            extra = f" +{len(failed) - 2}" if len(failed) > 2 else ""
+            return f"Gates {passed}/{total} PASS | blocked: {names}{extra}"
+        return f"Gates {passed}/{total} PASS"
+
+    @staticmethod
+    def rejected(spot: float, symbol: str, check: str, actual: str, required: str):
+        """Render one concise, measured rejection without dumping the full checklist."""
+        Terminal._header(spot)
+        symbol_text = " ".join(str(symbol).split())[:42]
+        check_text = " ".join(str(check).split())[:32]
+        actual_text = " ".join(str(actual).split())[:88]
+        required_text = " ".join(str(required).split())[:64]
+        print("\nSIGNAL")
+        print(f"  {Terminal._paint('● REJECTED', RED)} | {symbol_text}")
+        print(f"  Failed: {check_text} | Actual: {actual_text} | Required: {required_text}")
+        print("  NO ORDER — waiting for the next valid candidate.")
+
+    @staticmethod
+    def _candidate_failure_detail(event: dict, min_net_ev: float) -> tuple[str, str, str]:
+        reason = str(event.get("blocking_reason") or event.get("evaluation_reason") or "UNKNOWN")
+        metrics = event.get("metrics") if isinstance(event.get("metrics"), dict) else {}
+        if reason == "MIN_NET_EV_NOT_MET":
+            value = event.get("net_expected_value")
+            actual = f"netEV ₹{float(value):.2f}" if isinstance(value, (int, float)) else "netEV unavailable"
+            return "Net expected value", actual, f"≥ ₹{min_net_ev:.2f}"
+        if reason == "SPREAD_TOO_WIDE":
+            value = event.get("spread_pct")
+            actual = f"{float(value):.2%}" if isinstance(value, (int, float)) else "unavailable"
+            return "Bid-ask spread", actual, f"≤ {CONFIG.max_spread_pct:.2%}"
+        if reason == "PROBABILITY_BELOW_55":
+            value = metrics.get("probability", event.get("probability"))
+            actual = f"{float(value):.1%}" if isinstance(value, (int, float)) else "unavailable"
+            return "Probability", actual, "≥ 55.0%"
+        if reason == "FAIR_VALUE_BELOW_MARKET":
+            fair = metrics.get("fair", event.get("fair_value"))
+            ltp = metrics.get("ltp", event.get("ltp"))
+            return "Fair value", f"₹{fair:.2f} vs LTP ₹{ltp:.2f}" if isinstance(fair, (int, float)) and isinstance(ltp, (int, float)) else "unavailable", "fair value ≥ LTP"
+        if reason == "IV_MISSING":
+            value = metrics.get("iv", event.get("iv"))
+            return "Implied volatility", f"{value:.2%}" if isinstance(value, (int, float)) else "unavailable", "> 0"
+        if reason == "RV_INSUFFICIENT":
+            value = metrics.get("rv")
+            return "Realized volatility", f"{value:.2%}" if isinstance(value, (int, float)) else "0 / unavailable", "> 0"
+        if reason == "MARKET_PHASE_WAIT":
+            return "Market regime", str(metrics.get("phase", event.get("market_phase", "UNKNOWN"))), "confirmed directional regime"
+        if reason == "DIRECTION_MISMATCH":
+            return "Direction alignment", f"{metrics.get('direction', event.get('direction_bias', 'UNKNOWN'))}", f"{metrics.get('required_direction', 'option-side direction')}"
+        if reason in {"OPTION_ATR_NOT_READY", "OPTION_ATR_INVALID"}:
+            value = metrics.get("atr")
+            actual = f"ATR ₹{value:.2f}" if isinstance(value, (int, float)) else str(metrics.get("atr_reason", "not ready"))
+            return "Option premium ATR", actual, f"ready {CONFIG.option_atr_period}-period / 5-minute"
+        if reason in {"NEGATIVE_NET_EV", "NON_POSITIVE_NET_EV"}:
+            value = metrics.get("net_expected_value", event.get("net_expected_value"))
+            return "Net expected value", f"₹{value:.2f}" if isinstance(value, (int, float)) else "unavailable", "> ₹0"
+        if reason == "VOLUME_ACTIVITY_MISSING":
+            return "Traded volume", str(event.get("volume", "unavailable")), "> 0"
+        if reason == "OI_ACTIVITY_MISSING":
+            return "OI change", str(event.get("oi_change", "unavailable")), "non-zero"
+        if reason == "GREEKS_MISSING":
+            return "Greeks", f"delta={event.get('delta', 0)} gamma={event.get('gamma', 0)}", "at least one non-zero"
+        if reason == "INVALID_LTP":
+            return "Option LTP", str(event.get("ltp", "unavailable")), "> 0"
+        if reason == "INVALID_BID_ASK":
+            return "Bid / ask", f"{event.get('bid')} / {event.get('ask')}", "both > 0"
+        return reason.replace("_", " ").title(), str(metrics.get("blocking_reason", reason)), "mandatory gate must pass"
+
+    @staticmethod
     def waiting(spot: float = 0.0, reason: str = "Waiting for mathematical edge...", checks=None,
                 active=None, closed=None, total_taken=0):
-        # Trade state is rendered centrally by _header(). The optional
-        # arguments are retained for backward compatibility with callers.
+        # Keep the live screen compact: show only failed gates, never the full checklist.
         if active is not None or closed is not None or total_taken:
             Terminal.set_trade_state(active, closed or [], total_taken)
         Terminal._header(spot)
         print("\nSIGNAL")
         print(f"  {Terminal._paint('●', YELLOW)} {Terminal._paint('WAIT', YELLOW)}")
         print(f"  {reason}")
-        print("\nCHECKLIST")
-        if checks:
-            for label, passed in checks.items():
-                print(Terminal._check(label, passed))
-        else:
-            print(Terminal._check("Session / risk", CONFIG.session_active()))
-            print(Terminal._check("Mathematical edge", False))
+        summary = Terminal._check_summary(checks)
+        if summary:
+            print(f"  {summary}")
         print("\nNo order. Waiting for the next mathematical edge.")
 
     @staticmethod
     def waiting_audit(spot: float, audit, min_net_ev: float):
         Terminal._header(spot)
+        events = list(getattr(audit, "candidate_events", []) or [])
+        blockers = {}
+        for event in events:
+            reason = str(event.get("blocking_reason") or "UNKNOWN")
+            if reason not in {"PASS", "SIGNAL_READY"} and event.get("eligible_for_execution") is not True:
+                blockers[reason] = blockers.get(reason, 0) + 1
+        rejected_count = sum(blockers.values())
+        ready_count = sum(bool(event.get("eligible_for_execution")) for event in events)
         print("\nSIGNAL")
-        print(f"  {Terminal._paint('●', YELLOW)} {Terminal._paint('WAIT', YELLOW)}")
-        print(f"  Blocking stage: {audit.blocking_reason}")
-        print(f"  Phase: {audit.phase} | Direction: {audit.phase_direction} | Confidence: {audit.phase_confidence:.2f}")
-        print(f"  5M points: {audit.regime_points} | 1M points: {audit.fast_points} | "
-              f"Fast move: {audit.fast_move_pct:+.3%} | Fast range: {audit.fast_range_pct:.3%}")
-        print(f"  Regime move: {audit.regime_move_pct:+.3%} | Regime range: {audit.regime_range_pct:.3%} | "
-              f"Efficiency: {audit.directional_efficiency:.1%} | Reversals: {audit.sign_changes}")
-        print(f"  Entry thresholds: early ≥ {audit.early_threshold_pct:.3%} | breakout ≥ {audit.breakout_threshold_pct:.3%}")
-        print("\nOPTION CHAIN")
-        print(f"  Contracts: {audit.total_options} (CE {audit.calls} / PE {audit.puts})")
-        print(f"  Evaluated: {audit.evaluated} | Candidates above engine gates: {audit.eligible_before_min_ev} | Final ≥ ₹{min_net_ev:.2f}: {audit.final_candidates}")
-        print(f"  Microstructure: {audit.microstructure_evaluated} evaluated | {audit.microstructure_passed} PASS | {audit.microstructure_rejected} REJECT")
-        if audit.microstructure_last_reason:
-            print(f"  Depth decision: {audit.microstructure_last_reason}")
-        print("\nREJECTION COUNTS")
-        if audit.rejected:
-            for reason, count in sorted(audit.rejected.items(), key=lambda x: (-x[1], x[0]))[:8]:
-                print(f"  {reason:<29} {count}")
-        else:
-            print("  No option contracts were available.")
+        print(f"  {Terminal._paint('● WAIT', YELLOW)} | evaluated {len(events)} | ready {ready_count} | rejected {rejected_count}")
+        if blockers:
+            top_reason, top_count = max(blockers.items(), key=lambda item: (item[1], item[0]))
+            print(f"  Top blocker: {top_reason} ({top_count})")
+        best = None
         if audit.best_rejected_symbol:
-            ev = audit.best_rejected_net_ev
-            ev_text = f"₹{ev:.2f}" if ev != float("-inf") else "--"
-            print("\nBEST REJECTED CANDIDATE")
-            print(f"  {audit.best_rejected_symbol} | reason={audit.best_rejected_reason}")
-            print(f"  netEV={ev_text} | probability={audit.best_rejected_probability:.1%} | phase={audit.best_rejected_phase} | direction={audit.best_rejected_direction}")
-        print("\nCHECKLIST")
-        Terminal._check("Session / risk", CONFIG.session_active())
-        Terminal._check("Spot history", audit.spot_points >= 12)
-        Terminal._check("Entry phase", audit.phase in {"EARLY_CONFIRMATION", "BREAKOUT"})
-        Terminal._check("Option contracts", audit.total_options > 0)
-        Terminal._check("Engine candidate", audit.final_candidates > 0)
-        print("\nNo order. Waiting for the next mathematical edge.")
+            matches = [event for event in events if event.get("symbol") == audit.best_rejected_symbol]
+            if matches:
+                best = matches[0]
+        if best is None:
+            rejected_events = [event for event in events if event.get("eligible_for_execution") is not True]
+            if rejected_events:
+                best = max(
+                    rejected_events,
+                    key=lambda event: (
+                        float(event.get("net_expected_value"))
+                        if isinstance(event.get("net_expected_value"), (int, float)) else float("-inf")
+                    ),
+                )
+        if best:
+            check, actual, required = Terminal._candidate_failure_detail(best, min_net_ev)
+            symbol = best.get("symbol") or audit.best_rejected_symbol or "candidate"
+            print(f"  Best rejected: {symbol}")
+            print(f"  Failed: {check} | Actual: {actual} | Required: {required}")
+        elif not events:
+            print("  No option contracts were evaluated.")
+        print("  NO ORDER — waiting for the next valid candidate.")
 
     @staticmethod
     def active(position: Position, spot: float = 0.0, closed=None, total_taken=0):
@@ -201,9 +273,9 @@ class Terminal:
         status = '● ACTIVE' if not position.quote_stale else '● ACTIVE — QUOTE WAIT'
         print(f"  Status      {Terminal._paint(status, GREEN if not position.quote_stale else YELLOW)}")
 
-        print("\nCHECKLIST")
-        for label, passed in getattr(s, "checks", {}).items():
-            print(Terminal._check(label, passed))
+        summary = Terminal._check_summary(getattr(s, "checks", {}))
+        if summary:
+            print(f"  {summary}")
 
     @staticmethod
     def closed(position: Position, spot: float = 0.0, closed=None, total_taken=0):
@@ -229,6 +301,6 @@ class Terminal:
         print(f"  Net P&L est. {Terminal._paint(f'₹{net_value:,.2f}', net_color)}")
         print(f"  Reason      {position.exit_reason}")
         print(f"  Status      {Terminal._paint('✓ CLOSED', GREEN if pnl >= 0 else RED)}")
-        print("\nCHECKLIST")
-        for label, passed in getattr(s, "checks", {}).items():
-            print(Terminal._check(label, passed))
+        summary = Terminal._check_summary(getattr(s, "checks", {}))
+        if summary:
+            print(f"  {summary}")

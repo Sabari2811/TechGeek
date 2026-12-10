@@ -281,3 +281,58 @@ def test_regime_classifier_labels_bearish_momentum_divergence_as_non_entry():
     regime = classify_market_regime(make_custom_bars(prices, highs, lows))
     assert regime["regime"] == "BEARISH_DIVERGENCE"
     assert regime["entry_allowed"] is False
+
+
+def test_regime_uses_independent_provider_15m_bars_with_only_six_5m_bars():
+    five_minute = make_bars(
+        6, start=DAY + timedelta(minutes=30),
+        prices=[100.0, 100.1, 100.2, 100.3, 100.4, 100.5],
+    )
+    fifteen_minute = [
+        Candle(DAY + timedelta(minutes=15 * i), close - 0.05,
+               close + 0.10, close - 0.10, close, 3000.0)
+        for i, close in enumerate([100.1, 100.3, 100.5])
+    ]
+
+    regime = classify_market_regime(five_minute, fifteen_minute)
+
+    assert regime["regime"] == "BULLISH_TREND"
+    assert regime["direction"] == "BULLISH"
+    assert regime["entry_allowed"] is True
+    assert regime["candle_count_5m"] == 6
+    assert regime["candle_count_15m"] == 3
+    assert regime["source_15m"] == "provider_15minute"
+
+
+def test_regime_does_not_fabricate_15m_bars_when_direct_feed_is_empty():
+    five_minute = make_bars(
+        6, start=DAY + timedelta(minutes=30),
+        prices=[100.0, 100.1, 100.2, 100.3, 100.4, 100.5],
+    )
+
+    regime = classify_market_regime(five_minute, [])
+
+    assert regime["regime"] == "INSUFFICIENT_DATA"
+    assert regime["entry_allowed"] is False
+    assert regime["candle_count_15m"] == 0
+    assert regime["source_15m"] == "provider_15minute"
+
+
+def test_parse_candles_supports_provider_native_15minute_interval():
+    rows = []
+    for i in range(4):
+        stamp = DAY + timedelta(seconds=i * 900)
+        rows.append({
+            "ts": int(stamp.timestamp()), "o": 100, "h": 101,
+            "l": 99, "c": 100 + i * 0.1, "v": 3000,
+        })
+    payload = {"success": True, "data": {"NSE_40000001": {"candles": rows}}}
+    as_of = DAY + timedelta(minutes=45)
+
+    candles = parse_candles(
+        payload, "40000001", as_of, segment="NSE", interval_seconds=900,
+    )
+
+    assert len(candles) == 3
+    assert candles[0].timestamp == DAY
+    assert candles[-1].timestamp == DAY + timedelta(minutes=30)

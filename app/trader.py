@@ -27,6 +27,25 @@ from .research_sync import upload_pending_batches
 from .storage import DATA_ROOT, CAMPAIGN_ID, prior_campaign_open_position_paths
 
 
+def _candle_feed_diagnostics(payload: dict, security_id: str, segment: str) -> dict:
+    """Summarize provider candle envelope when a feed parses empty; no secrets."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    data = data if isinstance(data, dict) else {}
+    key = f"{segment.upper()}_{security_id}"
+    instrument = data.get(key)
+    rows = instrument.get("candles") if isinstance(instrument, dict) else None
+    rows = rows if isinstance(rows, list) else []
+    sample = rows[0] if rows and isinstance(rows[0], dict) else {}
+    return {
+        "expected_key": key,
+        "key_present": isinstance(instrument, dict),
+        "available_keys": sorted(str(item) for item in data.keys())[:8],
+        "raw_rows": len(rows),
+        "sample_fields": sorted(str(item) for item in sample.keys())[:12],
+        "sample_timestamp_type": type(sample.get("ts")).__name__ if sample else None,
+    }
+
+
 def _entry_audit_policy(
     startup_monitor_only: bool,
     kill_switch_enabled: bool,
@@ -317,6 +336,7 @@ async def run():
     position_atr_result = None
     position_atr_security_id = ""
     last_recorded_nifty_candle = None
+    last_recorded_nifty_candle_15m = None
     last_recorded_option_candle = {}
 
     try:
@@ -344,6 +364,7 @@ async def run():
                 position_atr_result = None
                 position_atr_security_id = ""
                 last_recorded_nifty_candle = None
+                last_recorded_nifty_candle_15m = None
                 last_recorded_option_candle.clear()
                 execution.closed_trades.clear()
                 save_today([], today, execution.closed_trades)
@@ -434,8 +455,17 @@ async def run():
                         "5minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
                         int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
                     )
+                    regime_payload_15m = await client.historical_candles(
+                        "15minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
+                        int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
+                    )
                     nifty_bars = parse_candles(
-                        regime_payload, CONFIG.nifty_underlying_id, now_ist, segment="NSE"
+                        regime_payload, CONFIG.nifty_underlying_id, now_ist,
+                        segment="NSE", interval_seconds=300,
+                    )
+                    nifty_bars_15m = parse_candles(
+                        regime_payload_15m, CONFIG.nifty_underlying_id, now_ist,
+                        segment="NSE", interval_seconds=900,
                     )
                     for candle in nifty_bars:
                         if last_recorded_nifty_candle is None or candle.timestamp > last_recorded_nifty_candle:
@@ -448,8 +478,34 @@ async def run():
                                 "volume": candle.volume,
                             })
                             last_recorded_nifty_candle = candle.timestamp
-                    regime_result = classify_market_regime(nifty_bars)
+                    for candle in nifty_bars_15m:
+                        if last_recorded_nifty_candle_15m is None or candle.timestamp > last_recorded_nifty_candle_15m:
+                            record_audit_event("nifty_regime_candle", {
+                                "security_id": CONFIG.nifty_underlying_id,
+                                "interval": "15minute",
+                                "timestamp": candle.timestamp.isoformat(),
+                                "open": candle.open, "high": candle.high,
+                                "low": candle.low, "close": candle.close,
+                                "volume": candle.volume,
+                            })
+                            last_recorded_nifty_candle_15m = candle.timestamp
+                    regime_result = classify_market_regime(nifty_bars, nifty_bars_15m)
                     regime_result["candle_count_5m"] = len(nifty_bars)
+                    regime_result["candle_count_15m"] = len(nifty_bars_15m)
+                    if not nifty_bars or not nifty_bars_15m:
+                        feed5 = _candle_feed_diagnostics(
+                            regime_payload, CONFIG.nifty_underlying_id, "NSE"
+                        )
+                        feed15 = _candle_feed_diagnostics(
+                            regime_payload_15m, CONFIG.nifty_underlying_id, "NSE"
+                        )
+                        regime_result["feed_diagnostics"] = {"5m": feed5, "15m": feed15}
+                        regime_result["reason"] += (
+                            f" | feed diagnostics: 5m raw={feed5['raw_rows']} "
+                            f"key={feed5['key_present']} ({feed5['expected_key']}); "
+                            f"15m raw={feed15['raw_rows']} "
+                            f"key={feed15['key_present']} ({feed15['expected_key']})"
+                        )
                 except Exception as regime_exc:
                     regime_result = {
                         "regime": "DATA_UNAVAILABLE", "direction": "NEUTRAL",
@@ -464,7 +520,7 @@ async def run():
                 record_audit_event("market_regime", {
                     "timestamp_ist": now_ist.isoformat(),
                     "underlying": "NIFTY",
-                    "timeframes": ["5minute", "15minute_aggregated"],
+                    "timeframes": ["5minute_provider", "15minute_provider"],
                     **regime_result,
                 })
 
@@ -744,16 +800,15 @@ async def run():
 
             allowed, reason = risk.check_market(state)
             if not allowed:
-                Terminal.waiting(state.spot, f"NO TRADE — {reason}", {"Session / risk": False, "Mathematical edge": False})
+                Terminal.rejected(state.spot, "NIFTY", "Risk / session", reason, "session open; daily risk and trade limits within bounds")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
             if not regime_result or regime_result.get("entry_allowed") is not True:
-                Terminal.waiting(
-                    state.spot,
-                    f"NO TRADE — market regime {regime_result.get('regime', 'UNKNOWN')}: "
-                    f"{regime_result.get('reason', 'regime data unavailable')}",
-                    {"15m / 5m market regime": False, "Directional confirmation": False},
+                Terminal.rejected(
+                    state.spot, "NIFTY", "15m / 5m market regime",
+                    f"{regime_result.get('regime', 'UNKNOWN')} — {regime_result.get('reason', 'unavailable')}",
+                    "confirmed directional regime",
                 )
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
@@ -895,7 +950,7 @@ async def run():
                     "reason": "selected option direction does not match confirmed NIFTY regime",
                     "regime": regime_result,
                 })
-                Terminal.waiting(state.spot, "Candidate rejected: option direction conflicts with the 15m/5m market regime.")
+                Terminal.rejected(state.spot, signal.symbol, "Direction alignment", regime_result.get("direction", "UNKNOWN"), "match selected option side")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -917,7 +972,7 @@ async def run():
                     "quote_age_seconds": quote_age_seconds,
                     "stale_seconds": CONFIG.stale_seconds,
                 })
-                Terminal.waiting(state.spot, "Candidate rejected: option quote is missing or stale.")
+                Terminal.rejected(state.spot, signal.symbol, "Option quote freshness", "missing" if quote_age_seconds is None else f"{quote_age_seconds:.2f}s", f"≤ {CONFIG.stale_seconds:.2f}s")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
             if q.ask <= 0 or q.spread_pct > CONFIG.max_spread_pct:
@@ -935,7 +990,7 @@ async def run():
                     "max_spread_pct": CONFIG.max_spread_pct,
                     "checks": checks,
                 })
-                Terminal.waiting(state.spot, "Candidate rejected by execution-quality guard.", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Bid-ask spread", f"{q.spread_pct:.2%} (bid ₹{q.bid:.2f} / ask ₹{q.ask:.2f})", f"≤ {CONFIG.max_spread_pct:.2%}")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -947,7 +1002,7 @@ async def run():
                     "atr_period": CONFIG.option_atr_period,
                     "atr_interval": "5minute", "bars_used": q.atr_bars_used,
                 })
-                Terminal.waiting(state.spot, "NO TRADE — selected option premium ATR is not ready.", {"Option premium ATR": False})
+                Terminal.rejected(state.spot, signal.symbol, "Option premium ATR", f"₹{q.atr_5m:.2f}; {q.atr_reason}", f"ready {CONFIG.option_atr_period}-period / 5-minute")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1049,7 +1104,7 @@ async def run():
                     "normalized_depth": raw_depth,
                     "checks": checks,
                 })
-                Terminal.waiting(state.spot, reason_text, checks)
+                Terminal.rejected(state.spot, signal.symbol, "Five-level microstructure", micro_reason, "confirmed")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1062,7 +1117,7 @@ async def run():
                     "details": quote_consistency_details,
                     "checks": checks,
                 })
-                Terminal.waiting(state.spot, f"Candidate rejected: {quote_consistency_reason}.", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Quote source consistency", quote_consistency_reason, "consistent within configured tolerance")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1076,7 +1131,7 @@ async def run():
 
             lot_size = await client.contract_lot_size(expiry, signal.strike, signal.option_type, signal.security_id)
             if lot_size <= 0:
-                Terminal.waiting(state.spot, "Candidate rejected: lot size unavailable", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Contract lot size", str(lot_size), "valid lot size > 0")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1084,7 +1139,7 @@ async def run():
             qty = cap_quantity_to_lots(raw_qty, lot_size, CONFIG.max_lots_per_trade)
             if qty <= 0:
                 record_audit_event("candidate_blocked", {"symbol": signal.symbol, "security_id": signal.security_id, "stage": "quantity", "reason": "risk-sized quantity is below one contract lot", "raw_quantity": raw_qty, "lot_size": lot_size, "max_lots": CONFIG.max_lots_per_trade, "checks": checks})
-                Terminal.waiting(state.spot, "Candidate rejected: position size is below one lot", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Position sizing", f"quantity={qty}; raw={raw_qty}; lot={lot_size}", "at least one valid lot")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1093,7 +1148,7 @@ async def run():
             )
             if not risk_allowed:
                 record_audit_event("candidate_blocked", {"symbol": signal.symbol, "security_id": signal.security_id, "stage": "daily_remaining_risk", "reason": "planned stop risk exceeds remaining daily loss allowance", "planned_stop_risk": planned_risk, "remaining_daily_loss_budget": remaining_risk, "realized_pnl": risk.state.realized_pnl, "max_daily_loss": CONFIG.max_daily_loss, "quantity": qty, "entry": signal.entry, "stop": signal.stop, "checks": checks})
-                Terminal.waiting(state.spot, f"Candidate rejected: planned stop risk ₹{planned_risk:.2f} exceeds remaining daily loss budget ₹{remaining_risk:.2f}.", checks)
+                Terminal.rejected(state.spot, signal.symbol, "Remaining daily risk", f"planned ₹{planned_risk:.2f}", f"≤ remaining ₹{remaining_risk:.2f}")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
@@ -1117,7 +1172,7 @@ async def run():
                     "quote_age_seconds": final_quote_age,
                     "stale_seconds": CONFIG.stale_seconds,
                 })
-                Terminal.waiting(state.spot, f"Candidate blocked immediately before execution: {preflight_reason}")
+                Terminal.rejected(state.spot, signal.symbol, "Final preflight", preflight_reason, "risk/session approved and quote fresh")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
             quote_age_seconds = final_quote_age
