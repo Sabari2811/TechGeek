@@ -139,11 +139,15 @@ class Terminal:
         required_text = " ".join(str(required).split())
         print("\nSIGNAL")
         print(f"  {Terminal._paint('● REJECTED', RED)} | {symbol_text}")
-        print(f"  Failed: {check_text}")
-        for line in textwrap.wrap(f"Actual: {actual_text}", width=88, subsequent_indent="         ") or ["Actual: unavailable"]:
-            print(f"  {line}")
-        for line in textwrap.wrap(f"Required: {required_text}", width=88, subsequent_indent="            ") or ["Required: unavailable"]:
-            print(f"  {line}")
+        combined = f"Failed: {check_text} | Actual: {actual_text} | Required: {required_text}"
+        if len(combined) <= 88:
+            print(f"  {combined}")
+        else:
+            print(f"  Failed: {check_text}")
+            for line in textwrap.wrap(f"Actual: {actual_text}", width=88, subsequent_indent="         ") or ["Actual: unavailable"]:
+                print(f"  {line}")
+            for line in textwrap.wrap(f"Required: {required_text}", width=88, subsequent_indent="            ") or ["Required: unavailable"]:
+                print(f"  {line}")
         print("  NO ORDER — waiting for the next valid candidate.")
 
     @staticmethod
