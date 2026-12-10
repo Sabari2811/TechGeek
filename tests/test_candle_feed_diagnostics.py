@@ -31,7 +31,7 @@ def test_feed_diagnostics_distinguishes_missing_instrument_key():
 
 def test_feed_diagnostics_counts_incomplete_and_completed_bars():
     completed = int((NOW - timedelta(minutes=10)).timestamp())
-    incomplete = int((NOW - timedelta(minutes=2)).timestamp())
+    incomplete = int(NOW.timestamp())
     payload = {"success": True, "data": {"NSE_40000001": {"candles": [
         {"ts": completed, "o": 100, "h": 101, "l": 99, "c": 100, "v": 10},
         {"ts": incomplete, "o": 100, "h": 101, "l": 99, "c": 100, "v": 10},
