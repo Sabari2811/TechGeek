@@ -133,11 +133,17 @@ class Terminal:
         Terminal._header(spot)
         symbol_text = " ".join(str(symbol).split())[:42]
         check_text = " ".join(str(check).split())[:32]
-        actual_text = " ".join(str(actual).split())[:88]
-        required_text = " ".join(str(required).split())[:64]
+        import textwrap
+
+        actual_text = " ".join(str(actual).split())
+        required_text = " ".join(str(required).split())
         print("\nSIGNAL")
         print(f"  {Terminal._paint('● REJECTED', RED)} | {symbol_text}")
-        print(f"  Failed: {check_text} | Actual: {actual_text} | Required: {required_text}")
+        print(f"  Failed: {check_text}")
+        for line in textwrap.wrap(f"Actual: {actual_text}", width=88, subsequent_indent="         ") or ["Actual: unavailable"]:
+            print(f"  {line}")
+        for line in textwrap.wrap(f"Required: {required_text}", width=88, subsequent_indent="            ") or ["Required: unavailable"]:
+            print(f"  {line}")
         print("  NO ORDER — waiting for the next valid candidate.")
 
     @staticmethod
