@@ -1,5 +1,15 @@
 # QuantNifty Project Handoff
 
+## Terminal rejection diagnostics — 2026-12-10
+
+- Updated app/terminal.py to keep the live screen compact: no full checklist dump on every polling cycle; active and closed views show a single gate summary.
+- A no-signal scan shows evaluated/ready/rejected counts, the most frequent blocking reason, and one representative rejected candidate with its measured value and required threshold.
+- Selected-candidate rejection paths show concise actual-versus-required details for regime direction, quote age, spread, option ATR, five-level microstructure, quote consistency, lot size, position sizing, remaining daily risk, and final preflight.
+- Added tests/test_terminal_rejections.py for concise scan output, measured rejection details, and failed-gate-only summaries.
+- Validation of this terminal-output change is pending. The user's earlier local result of 303 passing tests was for the preceding branch head, before these terminal changes; rerun compile and the full test suite on the current head before merge.
+- PAPER-only execution and disabled live-broker-routing invariants are unchanged. No journal, position, kill-switch, or trading thresholds were modified.
+
+
 ## Active project status — 2026-12-04
 
 - **Current objective:** prepare a fresh real-time-market-data PAPER campaign for Monday, 2026-12-07. This is simulated trading only; real-money broker order routing remains permanently disabled.
