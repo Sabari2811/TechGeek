@@ -800,16 +800,15 @@ async def run():
 
             allowed, reason = risk.check_market(state)
             if not allowed:
-                Terminal.waiting(state.spot, f"NO TRADE — {reason}", {"Session / risk": False, "Mathematical edge": False})
+                Terminal.rejected(state.spot, "NIFTY", "Risk / session", reason, "session open; daily risk and trade limits within bounds")
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
 
             if not regime_result or regime_result.get("entry_allowed") is not True:
-                Terminal.waiting(
-                    state.spot,
-                    f"NO TRADE — market regime {regime_result.get('regime', 'UNKNOWN')}: "
-                    f"{regime_result.get('reason', 'regime data unavailable')}",
-                    {"15m / 5m market regime": False, "Directional confirmation": False},
+                Terminal.rejected(
+                    state.spot, "NIFTY", "15m / 5m market regime",
+                    f"{regime_result.get('regime', 'UNKNOWN')} — {regime_result.get('reason', 'unavailable')}",
+                    "confirmed directional regime",
                 )
                 await asyncio.sleep(CONFIG.poll_seconds)
                 continue
