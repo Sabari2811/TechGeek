@@ -498,3 +498,15 @@ No live order routing was enabled or used during these changes.
 - Existing mandatory mathematical, liquidity, quote freshness, microstructure, spread, risk and session checks remain unchanged and enforced. Liquidity protection is not disabled.
 - Real-money broker routing remains hard-disabled; this campaign is PAPER simulation only. No broker order endpoint is called by the fresh-session setup.
 - Validation status: GitHub Actions run `47306478127` passed compile and all **256 tests** on Python 3.11, 3.12 and 3.14. Windows-local tests and prior-position inventory remain required before startup. No app startup, local `.env` modification, kill-switch mutation, journal deletion, deployment or merge performed.
+
+
+## 2026-12-10 — Independent NIFTY regime feeds and entry checklist
+
+- Created branch `feat/independent-nifty-regime-feeds` from `feat/monday-paper-readiness` at `a79e5c327f655684193e3d00822eda96bb66fee9`.
+- Refactored `classify_market_regime` to accept provider-native NIFTY 5-minute momentum candles and independently supplied NIFTY 15-minute structure candles. The live path no longer derives 15-minute bars from the 5-minute feed. The old aggregation helper remains only as a compatibility fallback for existing deterministic callers/tests.
+- Updated the live trader to request NSE NIFTY `5minute` and `15minute` historical candles independently, parse only completed bars at the matching interval, audit both candle streams, and report separate 5m/15m counts and source metadata.
+- Added safe provider-envelope diagnostics when either regime feed parses empty: expected instrument key, available data keys, raw candle count, sample field names and timestamp type. This is intended to distinguish an absent provider instrument key from an empty response or a parser/filtering issue without logging credentials.
+- Added tests for direct provider-native 15-minute parsing, independent 5m/15m classification using six 5m bars plus three 15m bars, and fail-closed handling when the direct 15m feed is empty.
+- Added `docs/TRADE_ENTRY_CHECKLIST.md` documenting the current data-source split, mathematical gates, microstructure checks, risk/session controls and execution-boundary requirements.
+- Validation status: code has been committed to the feature branch, but CI and Windows-local pytest/compile validation have not yet been run. Do not merge, deploy, or treat the change as paper-live-ready until both validations pass.
+- Safety invariants unchanged: PAPER-only startup; real broker routing remains permanently disabled; no strategy thresholds, risk limits, persistent journals, open positions, or kill-switch state were changed by this work.
