@@ -27,22 +27,89 @@ from .research_sync import upload_pending_batches
 from .storage import DATA_ROOT, CAMPAIGN_ID, prior_campaign_open_position_paths
 
 
-def _candle_feed_diagnostics(payload: dict, security_id: str, segment: str) -> dict:
-    """Summarize provider candle envelope when a feed parses empty; no secrets."""
-    data = payload.get("data") if isinstance(payload, dict) else None
+def _candle_feed_diagnostics(
+    payload: dict,
+    security_id: str,
+    segment: str,
+    interval_seconds: int,
+    as_of: datetime,
+) -> dict:
+    """Explain why a provider candle response did not produce completed bars."""
+    payload = payload if isinstance(payload, dict) else {}
+    data = payload.get("data")
     data = data if isinstance(data, dict) else {}
     key = f"{segment.upper()}_{security_id}"
     instrument = data.get(key)
     rows = instrument.get("candles") if isinstance(instrument, dict) else None
     rows = rows if isinstance(rows, list) else []
     sample = rows[0] if rows and isinstance(rows[0], dict) else {}
+    counts = {
+        "malformed_rows": 0, "invalid_timestamps": 0,
+        "timestamp_unit_mismatch": 0, "wrong_session_or_date": 0,
+        "off_interval": 0, "incomplete_bars": 0,
+    }
+    now = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=IST)
+    for row in rows:
+        if not isinstance(row, dict):
+            counts["malformed_rows"] += 1
+            continue
+        try:
+            raw_ts = int(row["ts"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            counts["invalid_timestamps"] += 1
+            continue
+        # The parser expects epoch seconds; identify milliseconds rather than
+        # silently coercing an undocumented provider representation.
+        if abs(raw_ts) >= 100_000_000_000:
+            counts["timestamp_unit_mismatch"] += 1
+            continue
+        try:
+            stamp = datetime.fromtimestamp(raw_ts, IST)
+        except (ValueError, OverflowError, OSError):
+            counts["invalid_timestamps"] += 1
+            continue
+        if stamp.date() != now.date() or stamp.time() < datetime_time(9, 15):
+            counts["wrong_session_or_date"] += 1
+            continue
+        session_open = stamp.replace(hour=9, minute=15, second=0, microsecond=0)
+        if (stamp - session_open).total_seconds() % interval_seconds:
+            counts["off_interval"] += 1
+            continue
+        if stamp.timestamp() + interval_seconds > now.timestamp():
+            counts["incomplete_bars"] += 1
+    try:
+        parsed_count = len(parse_candles(
+            payload, security_id, now, segment=segment,
+            interval_seconds=interval_seconds,
+        ))
+    except Exception:
+        parsed_count = 0
+    sample_ts = sample.get("ts") if sample else None
+    try:
+        sample_number = int(sample_ts)
+    except (TypeError, ValueError, OverflowError):
+        sample_number = None
+    if sample_number is None:
+        timestamp_unit = "unavailable"
+    elif abs(sample_number) >= 100_000_000_000:
+        timestamp_unit = "milliseconds"
+    elif abs(sample_number) >= 1_000_000_000:
+        timestamp_unit = "seconds"
+    else:
+        timestamp_unit = "unexpected_magnitude"
     return {
+        "success": payload.get("success"),
+        "top_level_keys": sorted(str(item) for item in payload.keys())[:8],
+        "data_is_object": isinstance(payload.get("data"), dict),
         "expected_key": key,
         "key_present": isinstance(instrument, dict),
         "available_keys": sorted(str(item) for item in data.keys())[:8],
         "raw_rows": len(rows),
+        "parsed_completed_rows": parsed_count,
         "sample_fields": sorted(str(item) for item in sample.keys())[:12],
-        "sample_timestamp_type": type(sample.get("ts")).__name__ if sample else None,
+        "sample_ts": str(sample_ts)[:24] if sample else None,
+        "timestamp_unit": timestamp_unit,
+        **counts,
     }
 
 
@@ -494,17 +561,21 @@ async def run():
                     regime_result["candle_count_15m"] = len(nifty_bars_15m)
                     if not nifty_bars or not nifty_bars_15m:
                         feed5 = _candle_feed_diagnostics(
-                            regime_payload, CONFIG.nifty_underlying_id, "NSE"
+                            regime_payload, CONFIG.nifty_underlying_id, "NSE", 300, now_ist
                         )
                         feed15 = _candle_feed_diagnostics(
-                            regime_payload_15m, CONFIG.nifty_underlying_id, "NSE"
+                            regime_payload_15m, CONFIG.nifty_underlying_id, "NSE", 900, now_ist
                         )
                         regime_result["feed_diagnostics"] = {"5m": feed5, "15m": feed15}
                         regime_result["reason"] += (
-                            f" | feed diagnostics: 5m raw={feed5['raw_rows']} "
-                            f"key={feed5['key_present']} ({feed5['expected_key']}); "
-                            f"15m raw={feed15['raw_rows']} "
-                            f"key={feed15['key_present']} ({feed15['expected_key']})"
+                            " | 5m feed: "
+                            f"success={feed5['success']} key={feed5['key_present']} "
+                            f"raw={feed5['raw_rows']} parsed={feed5['parsed_completed_rows']} "
+                            f"ts={feed5['timestamp_unit']} ms_mismatch={feed5['timestamp_unit_mismatch']}; "
+                            "15m feed: "
+                            f"success={feed15['success']} key={feed15['key_present']} "
+                            f"raw={feed15['raw_rows']} parsed={feed15['parsed_completed_rows']} "
+                            f"ts={feed15['timestamp_unit']} ms_mismatch={feed15['timestamp_unit_mismatch']}"
                         )
                 except Exception as regime_exc:
                     regime_result = {
