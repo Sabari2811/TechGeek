@@ -27,6 +27,25 @@ from .research_sync import upload_pending_batches
 from .storage import DATA_ROOT, CAMPAIGN_ID, prior_campaign_open_position_paths
 
 
+def _candle_feed_diagnostics(payload: dict, security_id: str, segment: str) -> dict:
+    """Summarize provider candle envelope when a feed parses empty; no secrets."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    data = data if isinstance(data, dict) else {}
+    key = f"{segment.upper()}_{security_id}"
+    instrument = data.get(key)
+    rows = instrument.get("candles") if isinstance(instrument, dict) else None
+    rows = rows if isinstance(rows, list) else []
+    sample = rows[0] if rows and isinstance(rows[0], dict) else {}
+    return {
+        "expected_key": key,
+        "key_present": isinstance(instrument, dict),
+        "available_keys": sorted(str(item) for item in data.keys())[:8],
+        "raw_rows": len(rows),
+        "sample_fields": sorted(str(item) for item in sample.keys())[:12],
+        "sample_timestamp_type": type(sample.get("ts")).__name__ if sample else None,
+    }
+
+
 def _entry_audit_policy(
     startup_monitor_only: bool,
     kill_switch_enabled: bool,
@@ -317,6 +336,7 @@ async def run():
     position_atr_result = None
     position_atr_security_id = ""
     last_recorded_nifty_candle = None
+    last_recorded_nifty_candle_15m = None
     last_recorded_option_candle = {}
 
     try:
@@ -344,6 +364,7 @@ async def run():
                 position_atr_result = None
                 position_atr_security_id = ""
                 last_recorded_nifty_candle = None
+                last_recorded_nifty_candle_15m = None
                 last_recorded_option_candle.clear()
                 execution.closed_trades.clear()
                 save_today([], today, execution.closed_trades)
@@ -434,8 +455,17 @@ async def run():
                         "5minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
                         int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
                     )
+                    regime_payload_15m = await client.historical_candles(
+                        "15minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
+                        int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
+                    )
                     nifty_bars = parse_candles(
-                        regime_payload, CONFIG.nifty_underlying_id, now_ist, segment="NSE"
+                        regime_payload, CONFIG.nifty_underlying_id, now_ist,
+                        segment="NSE", interval_seconds=300,
+                    )
+                    nifty_bars_15m = parse_candles(
+                        regime_payload_15m, CONFIG.nifty_underlying_id, now_ist,
+                        segment="NSE", interval_seconds=900,
                     )
                     for candle in nifty_bars:
                         if last_recorded_nifty_candle is None or candle.timestamp > last_recorded_nifty_candle:
@@ -448,8 +478,34 @@ async def run():
                                 "volume": candle.volume,
                             })
                             last_recorded_nifty_candle = candle.timestamp
-                    regime_result = classify_market_regime(nifty_bars)
+                    for candle in nifty_bars_15m:
+                        if last_recorded_nifty_candle_15m is None or candle.timestamp > last_recorded_nifty_candle_15m:
+                            record_audit_event("nifty_regime_candle", {
+                                "security_id": CONFIG.nifty_underlying_id,
+                                "interval": "15minute",
+                                "timestamp": candle.timestamp.isoformat(),
+                                "open": candle.open, "high": candle.high,
+                                "low": candle.low, "close": candle.close,
+                                "volume": candle.volume,
+                            })
+                            last_recorded_nifty_candle_15m = candle.timestamp
+                    regime_result = classify_market_regime(nifty_bars, nifty_bars_15m)
                     regime_result["candle_count_5m"] = len(nifty_bars)
+                    regime_result["candle_count_15m"] = len(nifty_bars_15m)
+                    if not nifty_bars or not nifty_bars_15m:
+                        feed5 = _candle_feed_diagnostics(
+                            regime_payload, CONFIG.nifty_underlying_id, "NSE"
+                        )
+                        feed15 = _candle_feed_diagnostics(
+                            regime_payload_15m, CONFIG.nifty_underlying_id, "NSE"
+                        )
+                        regime_result["feed_diagnostics"] = {"5m": feed5, "15m": feed15}
+                        regime_result["reason"] += (
+                            f" | feed diagnostics: 5m raw={feed5['raw_rows']} "
+                            f"key={feed5['key_present']} ({feed5['expected_key']}); "
+                            f"15m raw={feed15['raw_rows']} "
+                            f"key={feed15['key_present']} ({feed15['expected_key']})"
+                        )
                 except Exception as regime_exc:
                     regime_result = {
                         "regime": "DATA_UNAVAILABLE", "direction": "NEUTRAL",
@@ -464,7 +520,7 @@ async def run():
                 record_audit_event("market_regime", {
                     "timestamp_ist": now_ist.isoformat(),
                     "underlying": "NIFTY",
-                    "timeframes": ["5minute", "15minute_aggregated"],
+                    "timeframes": ["5minute_provider", "15minute_provider"],
                     **regime_result,
                 })
 
