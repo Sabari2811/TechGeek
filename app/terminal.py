@@ -297,6 +297,6 @@ class Terminal:
         print(f"  Net P&L est. {Terminal._paint(f'₹{net_value:,.2f}', net_color)}")
         print(f"  Reason      {position.exit_reason}")
         print(f"  Status      {Terminal._paint('✓ CLOSED', GREEN if pnl >= 0 else RED)}")
-        print("\nCHECKLIST")
-        for label, passed in getattr(s, "checks", {}).items():
-            print(Terminal._check(label, passed))
+        summary = Terminal._check_summary(getattr(s, "checks", {}))
+        if summary:
+            print(f"  {summary}")
