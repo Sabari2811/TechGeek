@@ -139,7 +139,11 @@ def _provider_error_summary(errors) -> str:
             for key, value in items
         }
     elif isinstance(errors, list):
-        summary = [\n            json.dumps(item, ensure_ascii=True, default=str)[:120]\n            if isinstance(item, (dict, list)) else str(item)[:120]\n            for item in errors[:4]\n        ]
+        summary = [
+            json.dumps(item, ensure_ascii=True, default=str)[:120]
+            if isinstance(item, (dict, list)) else str(item)[:120]
+            for item in errors[:4]
+        ]
     else:
         summary = str(errors)[:240]
     rendered = json.dumps(summary, ensure_ascii=True, default=str)
