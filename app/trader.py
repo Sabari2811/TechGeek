@@ -115,6 +115,7 @@ def _candle_feed_diagnostics(
         "request": request,
         "provider_message": str(payload.get("message") or "")[:160],
         "provider_error_code": str(payload.get("error_code") or "")[:80],
+        "provider_errors": _provider_error_summary(payload.get("errors")),
         "expected_key": key,
         "key_present": isinstance(instrument, dict),
         "available_keys": sorted(str(item) for item in data.keys())[:8],
@@ -125,6 +126,34 @@ def _candle_feed_diagnostics(
         "timestamp_unit": timestamp_unit,
         **counts,
     }
+
+
+def _provider_error_summary(errors) -> str:
+    """Return a bounded, secret-safe summary of provider per-instrument errors."""
+    if errors is None:
+        return "unavailable"
+    if isinstance(errors, dict):
+        items = list(errors.items())[:4]
+        summary = {
+            str(key)[:48]: str(value)[:120]
+            for key, value in items
+        }
+    elif isinstance(errors, list):
+        summary = [str(item)[:120] for item in errors[:4]]
+    else:
+        summary = str(errors)[:240]
+    rendered = json.dumps(summary, ensure_ascii=True, default=str)
+    # Defensive masking in case a provider error unexpectedly echoes a token.
+    for marker in ("access_token=", "token=", "Authorization:"):
+        while marker.lower() in rendered.lower():
+            start = rendered.lower().find(marker.lower())
+            end = rendered.find(",", start)
+            if end < 0:
+                end = rendered.find("}", start)
+            if end < 0:
+                end = len(rendered)
+            rendered = rendered[:start] + marker + "[REDACTED]" + rendered[end:]
+    return rendered[:320]
 
 
 def _entry_audit_policy(
@@ -597,7 +626,8 @@ async def run():
                             f"keys={feed5['available_keys']} fields={feed5['sample_fields']} "
                             f"request={feed5['request']} response_keys={feed5['top_level_keys']} "
                             f"provider_message={feed5['provider_message']!r} "
-                            f"provider_error_code={feed5['provider_error_code']!r}; "
+                            f"provider_error_code={feed5['provider_error_code']!r} "
+                            f"errors={feed5['provider_errors']}; "
                             "15m feed: "
                             f"success={feed15['success']} key={feed15['key_present']} "
                             f"raw={feed15['raw_rows']} parsed={feed15['parsed_completed_rows']} "
@@ -608,7 +638,8 @@ async def run():
                             f"keys={feed15['available_keys']} fields={feed15['sample_fields']} "
                             f"request={feed15['request']} response_keys={feed15['top_level_keys']} "
                             f"provider_message={feed15['provider_message']!r} "
-                            f"provider_error_code={feed15['provider_error_code']!r}"
+                            f"provider_error_code={feed15['provider_error_code']!r} "
+                            f"errors={feed15['provider_errors']}"
                         )
                 except Exception as regime_exc:
                     regime_result = {
