@@ -1,4 +1,5 @@
 ## NIFTY historical feed request investigation — 2026-12-11
+- Latest implementation head after adding the provider error-code display: `3dfdaeb515094e575042f94867857690b7767833`. The full suite and compile checks have not yet been rerun on this exact head; previous user-confirmed 309-test result predates these changes.
 
 - Checked the official INDstocks Historical Data and Instruments documentation. The documented live-instrument request is `GET /market/historical/{interval}` with `scrip-codes=NSE_40000001`, `start_time`/`end_time` in epoch milliseconds, and a response keyed by `NSE_40000001`; candle `ts` values are epoch seconds. The documented index master identifies NIFTY 50 as security ID `40000001`.
 - The existing application request already used the correct code prefix, interval labels, and timestamp units. Therefore no speculative ID or timestamp conversion was introduced.
