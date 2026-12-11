@@ -593,14 +593,16 @@ async def run():
                             f"ts={feed5['timestamp_unit']} ms_mismatch={feed5['timestamp_unit_mismatch']} "
                             f"keys={feed5['available_keys']} fields={feed5['sample_fields']} "
                             f"request={feed5['request']} response_keys={feed5['top_level_keys']} "
-                            f"provider_message={feed5['provider_message']!r}; "
+                            f"provider_message={feed5['provider_message']!r} "
+                            f"provider_error_code={feed5['provider_error_code']!r}; "
                             "15m feed: "
                             f"success={feed15['success']} key={feed15['key_present']} "
                             f"raw={feed15['raw_rows']} parsed={feed15['parsed_completed_rows']} "
                             f"ts={feed15['timestamp_unit']} ms_mismatch={feed15['timestamp_unit_mismatch']} "
                             f"keys={feed15['available_keys']} fields={feed15['sample_fields']} "
                             f"request={feed15['request']} response_keys={feed15['top_level_keys']} "
-                            f"provider_message={feed15['provider_message']!r}"
+                            f"provider_message={feed15['provider_message']!r} "
+                            f"provider_error_code={feed15['provider_error_code']!r}"
                         )
                 except Exception as regime_exc:
                     regime_result = {
