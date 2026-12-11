@@ -1,7 +1,7 @@
 import asyncio
 import json
 import math
-from datetime import datetime, time as datetime_time
+from datetime import datetime, time as datetime_time, timedelta
 import os
 import subprocess
 import time
@@ -27,23 +27,140 @@ from .research_sync import upload_pending_batches
 from .storage import DATA_ROOT, CAMPAIGN_ID, prior_campaign_open_position_paths
 
 
-def _candle_feed_diagnostics(payload: dict, security_id: str, segment: str) -> dict:
-    """Summarize provider candle envelope when a feed parses empty; no secrets."""
-    data = payload.get("data") if isinstance(payload, dict) else None
+def _candle_feed_diagnostics(
+    payload: dict,
+    security_id: str,
+    segment: str,
+    interval_seconds: int,
+    as_of: datetime,
+) -> dict:
+    """Explain why a provider candle response did not produce completed bars."""
+    payload = payload if isinstance(payload, dict) else {}
+    data = payload.get("data")
     data = data if isinstance(data, dict) else {}
+    request = payload.get("_request_diagnostics")
+    request = request if isinstance(request, dict) else {}
     key = f"{segment.upper()}_{security_id}"
     instrument = data.get(key)
     rows = instrument.get("candles") if isinstance(instrument, dict) else None
     rows = rows if isinstance(rows, list) else []
     sample = rows[0] if rows and isinstance(rows[0], dict) else {}
+    counts = {
+        "malformed_rows": 0, "invalid_timestamps": 0,
+        "timestamp_unit_mismatch": 0, "wrong_session_or_date": 0,
+        "off_interval": 0, "incomplete_bars": 0, "invalid_ohlc": 0,
+    }
+    now = as_of if as_of.tzinfo is not None else as_of.replace(tzinfo=IST)
+    for row in rows:
+        if not isinstance(row, dict):
+            counts["malformed_rows"] += 1
+            continue
+        try:
+            raw_ts = int(row["ts"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            counts["invalid_timestamps"] += 1
+            continue
+        # The parser expects epoch seconds; identify milliseconds rather than
+        # silently coercing an undocumented provider representation.
+        if abs(raw_ts) >= 100_000_000_000:
+            counts["timestamp_unit_mismatch"] += 1
+            continue
+        try:
+            stamp = datetime.fromtimestamp(raw_ts, IST)
+        except (ValueError, OverflowError, OSError):
+            counts["invalid_timestamps"] += 1
+            continue
+        if stamp.date() != now.date() or stamp.time() < datetime_time(9, 15):
+            counts["wrong_session_or_date"] += 1
+            continue
+        session_open = stamp.replace(hour=9, minute=15, second=0, microsecond=0)
+        if (stamp - session_open).total_seconds() % interval_seconds:
+            counts["off_interval"] += 1
+            continue
+        if stamp.timestamp() + interval_seconds > now.timestamp():
+            counts["incomplete_bars"] += 1
+        try:
+            o, high, low, close = (float(row[field]) for field in ("o", "h", "l", "c"))
+            valid_prices = all(math.isfinite(value) and value > 0 for value in (o, high, low, close))
+            valid_range = valid_prices and high >= max(o, low, close) and low <= min(o, high, close)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            valid_range = False
+        if not valid_range:
+            counts["invalid_ohlc"] += 1
+    try:
+        parsed_count = len(parse_candles(
+            payload, security_id, now, segment=segment,
+            interval_seconds=interval_seconds,
+        ))
+    except Exception:
+        parsed_count = 0
+    sample_ts = sample.get("ts") if sample else None
+    try:
+        sample_number = int(sample_ts)
+    except (TypeError, ValueError, OverflowError):
+        sample_number = None
+    if sample_number is None:
+        timestamp_unit = "unavailable"
+    elif abs(sample_number) >= 100_000_000_000:
+        timestamp_unit = "milliseconds"
+    elif abs(sample_number) >= 1_000_000_000:
+        timestamp_unit = "seconds"
+    else:
+        timestamp_unit = "unexpected_magnitude"
     return {
+        "success": payload.get("success"),
+        "top_level_keys": sorted(str(item) for item in payload.keys()
+                                 if item != "_request_diagnostics")[:8],
+        "data_is_object": isinstance(payload.get("data"), dict),
+        "request": request,
+        "provider_message": str(payload.get("message") or "")[:160],
+        "provider_error_code": str(payload.get("error_code") or "")[:80],
+        "provider_errors": _provider_error_summary(payload.get("errors")),
         "expected_key": key,
         "key_present": isinstance(instrument, dict),
         "available_keys": sorted(str(item) for item in data.keys())[:8],
         "raw_rows": len(rows),
+        "parsed_completed_rows": parsed_count,
         "sample_fields": sorted(str(item) for item in sample.keys())[:12],
-        "sample_timestamp_type": type(sample.get("ts")).__name__ if sample else None,
+        "sample_ts": str(sample_ts)[:24] if sample else None,
+        "timestamp_unit": timestamp_unit,
+        **counts,
     }
+
+
+def _provider_error_summary(errors) -> str:
+    """Return a bounded, secret-safe summary of provider per-instrument errors."""
+    if errors is None:
+        return "unavailable"
+    if isinstance(errors, dict):
+        items = list(errors.items())[:4]
+        summary = {
+            str(key)[:48]: str(value)[:120]
+            for key, value in items
+        }
+        rendered = json.dumps(summary, ensure_ascii=True, default=str)
+    elif isinstance(errors, list):
+        # Keep provider dictionaries as JSON objects in the diagnostic text;
+        # avoid double-encoding them as quoted strings inside an outer array.
+        rendered_items = [
+            json.dumps(item, ensure_ascii=True, default=str)[:160]
+            if isinstance(item, (dict, list)) else json.dumps(str(item)[:120])
+            for item in errors[:4]
+        ]
+        rendered = "[" + ", ".join(rendered_items) + "]"
+    else:
+        rendered = json.dumps(str(errors)[:240], ensure_ascii=True)
+    # Defensive masking in case a provider error unexpectedly echoes a token.
+    for marker in ("access_token=", "token=", "Authorization:"):
+        while marker.lower() in rendered.lower():
+            start = rendered.lower().find(marker.lower())
+            end = rendered.find(",", start)
+            if end < 0:
+                end = rendered.find("}", start)
+            if end < 0:
+                end = len(rendered)
+            rendered = rendered[:start] + marker + "[REDACTED]" + rendered[end:]
+    return rendered[:320]
 
 
 def _entry_audit_policy(
@@ -449,15 +566,20 @@ async def run():
             now_ist = datetime.now(IST)
             if (regime_result is None or
                     time.monotonic() - last_regime_fetch >= CONFIG.regime_refresh_seconds):
-                session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
+                # INDstocks caps 5m/15m requests at seven days. Query the
+                # full permitted lookback, then parse only today's completed
+                # session bars. This distinguishes an unrecognized/unsupported
+                # instrument (no returned key at all) from an instrument whose
+                # historical data exists but has no current-session bars.
+                history_start = now_ist - timedelta(days=7)
                 try:
                     regime_payload = await client.historical_candles(
                         "5minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
-                        int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
+                        int(history_start.timestamp() * 1000), int(now_ist.timestamp() * 1000),
                     )
                     regime_payload_15m = await client.historical_candles(
                         "15minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
-                        int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
+                        int(history_start.timestamp() * 1000), int(now_ist.timestamp() * 1000),
                     )
                     nifty_bars = parse_candles(
                         regime_payload, CONFIG.nifty_underlying_id, now_ist,
@@ -494,17 +616,37 @@ async def run():
                     regime_result["candle_count_15m"] = len(nifty_bars_15m)
                     if not nifty_bars or not nifty_bars_15m:
                         feed5 = _candle_feed_diagnostics(
-                            regime_payload, CONFIG.nifty_underlying_id, "NSE"
+                            regime_payload, CONFIG.nifty_underlying_id, "NSE", 300, now_ist
                         )
                         feed15 = _candle_feed_diagnostics(
-                            regime_payload_15m, CONFIG.nifty_underlying_id, "NSE"
+                            regime_payload_15m, CONFIG.nifty_underlying_id, "NSE", 900, now_ist
                         )
                         regime_result["feed_diagnostics"] = {"5m": feed5, "15m": feed15}
                         regime_result["reason"] += (
-                            f" | feed diagnostics: 5m raw={feed5['raw_rows']} "
-                            f"key={feed5['key_present']} ({feed5['expected_key']}); "
-                            f"15m raw={feed15['raw_rows']} "
-                            f"key={feed15['key_present']} ({feed15['expected_key']})"
+                            " | 5m feed: "
+                            f"success={feed5['success']} key={feed5['key_present']} "
+                            f"raw={feed5['raw_rows']} parsed={feed5['parsed_completed_rows']} "
+                            f"wrong_date={feed5['wrong_session_or_date']} off_interval={feed5['off_interval']} "
+                            f"incomplete={feed5['incomplete_bars']} malformed={feed5['malformed_rows']} "
+                            f"invalid_ts={feed5['invalid_timestamps']} invalid_ohlc={feed5['invalid_ohlc']} "
+                            f"ts={feed5['timestamp_unit']} ms_mismatch={feed5['timestamp_unit_mismatch']} "
+                            f"keys={feed5['available_keys']} fields={feed5['sample_fields']} "
+                            f"request={feed5['request']} response_keys={feed5['top_level_keys']} "
+                            f"provider_message={feed5['provider_message']!r} "
+                            f"provider_error_code={feed5['provider_error_code']!r} "
+                            f"errors={feed5['provider_errors']}; "
+                            "15m feed: "
+                            f"success={feed15['success']} key={feed15['key_present']} "
+                            f"raw={feed15['raw_rows']} parsed={feed15['parsed_completed_rows']} "
+                            f"wrong_date={feed15['wrong_session_or_date']} off_interval={feed15['off_interval']} "
+                            f"incomplete={feed15['incomplete_bars']} malformed={feed15['malformed_rows']} "
+                            f"invalid_ts={feed15['invalid_timestamps']} invalid_ohlc={feed15['invalid_ohlc']} "
+                            f"ts={feed15['timestamp_unit']} ms_mismatch={feed15['timestamp_unit_mismatch']} "
+                            f"keys={feed15['available_keys']} fields={feed15['sample_fields']} "
+                            f"request={feed15['request']} response_keys={feed15['top_level_keys']} "
+                            f"provider_message={feed15['provider_message']!r} "
+                            f"provider_error_code={feed15['provider_error_code']!r} "
+                            f"errors={feed15['provider_errors']}"
                         )
                 except Exception as regime_exc:
                     regime_result = {

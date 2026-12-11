@@ -389,3 +389,37 @@ def test_websocket_frame_decoder_rejects_invalid_or_overwrapped_frames(raw):
     with pytest.raises((ValueError, json.JSONDecodeError)):
         decode_websocket_frame(raw)
 
+
+
+
+def test_historical_candles_uses_documented_scrip_code_and_records_safe_request_metadata():
+    payload = {"success": True, "data": {"NSE_40000001": {"candles": []}}}
+
+    async def scenario():
+        client = IndstocksClient()
+        fake = FakeHttp(payload)
+        client.http = fake
+        start_ms = 1782877500000
+        end_ms = 1782899100000
+        result = await client.historical_candles(
+            "5minute", ["NSE_40000001"], start_ms, end_ms
+        )
+        assert fake.calls == [(
+            "/market/historical/5minute",
+            {"params": {
+                "scrip-codes": "NSE_40000001",
+                "start_time": start_ms,
+                "end_time": end_ms,
+            }},
+        )]
+        assert result["_request_diagnostics"] == {
+            "endpoint": "/market/historical/5minute",
+            "interval": "5minute",
+            "scrip_codes": "NSE_40000001",
+            "start_time_ms": start_ms,
+            "end_time_ms": end_ms,
+            "http_status": None,
+        }
+        await client.close()
+
+    asyncio.run(scenario())

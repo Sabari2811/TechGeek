@@ -42,17 +42,30 @@ class IndstocksClient:
         if (not isinstance(start_time_ms, int) or not isinstance(end_time_ms, int)
                 or start_time_ms <= 0 or end_time_ms <= start_time_ms):
             raise ValueError("historical candle window must be positive and increasing")
-        response = await self.http.get(f"/market/historical/{interval}", params={
+        request_params = {
             "scrip-codes": ",".join(codes),
             "start_time": start_time_ms,
             "end_time": end_time_ms,
-        })
+        }
+        endpoint = f"/market/historical/{interval}"
+        response = await self.http.get(endpoint, params=request_params)
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, dict) or payload.get("success") is not True:
             raise RuntimeError("historical candle response did not report success=true")
         if not isinstance(payload.get("data"), dict):
             raise RuntimeError("historical candle response data is malformed")
+        # Attach bounded request metadata for safe diagnostics. parse_candles
+        # ignores this private key; no token, headers, or raw market values are
+        # copied into it.
+        payload["_request_diagnostics"] = {
+            "endpoint": endpoint,
+            "interval": interval,
+            "scrip_codes": request_params["scrip-codes"],
+            "start_time_ms": start_time_ms,
+            "end_time_ms": end_time_ms,
+            "http_status": getattr(response, "status_code", None),
+        }
         return payload
 
 

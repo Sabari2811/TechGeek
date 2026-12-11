@@ -1,3 +1,42 @@
+## INDstocks empty-index response follow-up — 2026-12-11
+
+- User's latest Windows run confirms compile success and **310 passed in 7.25s** on the checked-out code before the provider-error follow-up changes.
+- Runtime PAPER output confirms both historical calls return HTTP 200 and `success=True`, but `data` contains no instrument keys; both `NSE_40000001` keys are absent and no candles are parsed. The 5m/15m regime gate correctly rejects the signal and no order is submitted.
+- The provider response includes a top-level `errors` field, but the previous diagnostics did not render it. Added a bounded, defensive, secret-masked provider-error summary to both interval diagnostics and a regression test.
+- The INDstocks docs state that instruments with no candles in the requested window, or unrecognized instruments, are omitted from `data`; the `errors` field is therefore the next evidence needed to distinguish those cases. Do not assume the index token is invalid before reading the returned provider error.
+- The private research repository 404 is a separate optional upload failure and does not explain the empty historical candle response.
+- Latest provider-error instrumentation commits must be compiled and tested locally before further runtime validation. PAPER-only and fail-closed regime controls remain unchanged; no trading state was changed.
+
+## NIFTY historical feed request investigation — 2026-12-11
+- Latest implementation head after adding provider error-code and per-row rejection counters: `f2e8a6b639df3d467ca536af24179070b92eaf80`. The full suite and compile checks have not yet been rerun on this exact head; previous user-confirmed 309-test result predates these changes.
+
+- Checked the official INDstocks Historical Data and Instruments documentation. The documented live-instrument request is `GET /market/historical/{interval}` with `scrip-codes=NSE_40000001`, `start_time`/`end_time` in epoch milliseconds, and a response keyed by `NSE_40000001`; candle `ts` values are epoch seconds. The documented index master identifies NIFTY 50 as security ID `40000001`.
+- The existing application request already used the correct code prefix, interval labels, and timestamp units. Therefore no speculative ID or timestamp conversion was introduced.
+- Updated the PAPER diagnostic path to request the provider's full supported seven-day window for 5m and 15m, while the parser continues to admit only completed candles from the current IST session. This lets the next run distinguish an absent/unsupported instrument key from a valid instrument with no current-session bars.
+- Added safe request metadata (endpoint, interval, scrip code, request window, HTTP status) and provider response keys/message to feed diagnostics. No auth header, access token, or raw market payload is logged.
+- Added a regression test for the documented request contract and metadata.
+- This is diagnostic instrumentation, not confirmation that INDstocks is returning valid candles. The next PAPER session must show whether the response contains the expected key and historical rows. Do not weaken the six 5m / three 15m regime minimums, synthesize candles, or bypass the regime gate.
+- PAPER-only behavior unchanged; no order, journal, position, campaign, or kill-switch state was modified. Real-money routing remains disabled.
+
+## NIFTY historical candle feed diagnostics — validation update 2026-12-11
+
+- User checked out `fix/nifty-candle-feed-diagnostics` on Windows and confirmed `python -m compileall -q app backtest tests` completed cleanly.
+- User confirmed the full test suite: **309 passed in 11.51s**, zero failures.
+- This is local validation of the diagnostic branch. It does not establish that the provider returns valid NIFTY 5-minute and 15-minute candle payloads or that a PAPER market-session run is ready.
+- PR #52 remains draft and unmerged. Its base is PR #51's feature branch; the current GitHub Actions workflow only triggers pull requests targeting `main`, so CI has not automatically run for this stacked PR.
+- Next runtime validation should be a controlled PAPER-only market-session observation: verify 5m and 15m raw rows, expected NSE instrument key, sample field names, timestamp unit, completed-bar counts, and the resulting regime. Do not loosen the classifier or synthesize candles if the feed remains unavailable.
+- The optional private research upload 404 is separate from market-data and order evaluation. Correct `GH_RESEARCH_REPOSITORY` only if uploads are wanted; otherwise disable the optional sync variables.
+- PAPER-only invariant unchanged; real broker routing remains disabled. No orders, journals, positions, campaign files, or kill-switch state were modified during this validation.
+
+## NIFTY historical candle feed diagnostics — 2026-12-10
+
+- Investigated the PAPER startup log: NIFTY spot LTP updates were arriving, but the independent historical 5-minute and 15-minute regime feeds parsed to zero completed candles. The classifier correctly failed closed and submitted no order.
+- Expanded `_candle_feed_diagnostics` to distinguish unsuccessful/malformed provider envelopes, absent instrument keys, empty candle arrays, invalid timestamps, epoch-millisecond versus epoch-second timestamp mismatch, wrong-session/date rows, off-interval rows, and incomplete bars. It records raw versus parser-accepted completed-bar counts and safe sample metadata; it does not log tokens or full market payloads.
+- Updated the rejection renderer to wrap actual and required diagnostic text instead of truncating it mid-word.
+- The reported private research upload HTTP 404 is separate from the trading data path: research upload is best-effort and exceptions are caught without changing risk, kill-switch, or execution state. The local `GH_RESEARCH_REPOSITORY` must point to an existing private repository, or both research-sync environment variables should be unset to disable the optional upload.
+- No feed data was fabricated, no gate was weakened, no order was submitted, and no journal, position, campaign, or kill-switch state was changed.
+- Next validation: run compile and full pytest locally, then start PAPER mode only during the next NSE session and share the now-untruncated feed diagnostics. Do not merge or enable live routing until the provider envelope and parser counts identify a valid fix.
+
 # QuantNifty Project Handoff
 
 ## Terminal rejection diagnostics — 2026-12-10
@@ -520,3 +559,13 @@ No live order routing was enabled or used during these changes.
 - Added `docs/TRADE_ENTRY_CHECKLIST.md` documenting the current data-source split, mathematical gates, microstructure checks, risk/session controls and execution-boundary requirements.
 - Validation status: code has been committed to the feature branch, but CI and Windows-local pytest/compile validation have not yet been run. Do not merge, deploy, or treat the change as paper-live-ready until both validations pass.
 - Safety invariants unchanged: PAPER-only startup; real broker routing remains permanently disabled; no strategy thresholds, risk limits, persistent journals, open positions, or kill-switch state were changed by this work.
+
+## 2026-12-11 — NIFTY historical index instrument rejected by INDstocks
+
+- Windows validation on the latest PR #52 head passed: `python -m compileall -q app backtest tests` succeeded and `python -m pytest -q` reported **311 passed in 8.58s**.
+- PAPER runtime was observed at 15:06–15:07 IST. Both `/market/historical/5minute` and `/market/historical/15minute` returned HTTP 200 with `success=true`, but omitted `NSE_40000001` from `data` and returned the per-instrument error `DATA_NOT_AVAILABLE`: “Data not available for this instrument. Check it is a valid, active instrument.” No candle rows were returned; parser/timestamp/OHLC counters remained zero.
+- The application remained fail-closed: regime rejection due to zero completed 5m candles, zero trades, zero open positions, ₹0 gross P&L, and no order submitted. PAPER mode and the existing valuation hold were not changed.
+- INDstocks' current official docs identify `40000001` as the NIFTY 50 index-underlying ID in `/market/instruments?source=index`, specifically for Option Chain `underlying-scrip`. The Historical Data API documents `scrip-codes` using `NSE_` for cash instruments and `NFO_` for F&O; it does not document an index-specific REST historical-candle code. This strongly suggests the current request is using an index-underlying identifier in a historical endpoint whose documented identifiers are cash/F&O, but provider support for NIFTY index history must be confirmed before changing the source.
+- Next investigation: obtain written INDstocks confirmation of the supported REST identifier/endpoint for NIFTY 50 5m and 15m historical candles. In parallel, read-only inspection of the current `source=index` and `source=fno` instrument masters can confirm the account's returned NIFTY identifiers. Do not guess an `NIDX` REST prefix; current docs use `NIDX:` only for WebSocket and distinguish WebSocket tokens from REST instrument codes.
+- Do not substitute NIFTY futures candles for spot regime candles without an explicit design decision, basis treatment, and regression tests. Do not synthesize candles from sparse quotes, weaken regime requirements, bypass the valuation gate, change the kill switch, or enable live routing.
+- PR #52 remains open/draft and unmerged. Further code changes depend on confirmed provider instrument support. No campaign/journal/position/kill-switch state was modified.
