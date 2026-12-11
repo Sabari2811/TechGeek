@@ -1,3 +1,12 @@
+## INDstocks empty-index response follow-up — 2026-12-11
+
+- User's latest Windows run confirms compile success and **310 passed in 7.25s** on the checked-out code before the provider-error follow-up changes.
+- Runtime PAPER output confirms both historical calls return HTTP 200 and `success=True`, but `data` contains no instrument keys; both `NSE_40000001` keys are absent and no candles are parsed. The 5m/15m regime gate correctly rejects the signal and no order is submitted.
+- The provider response includes a top-level `errors` field, but the previous diagnostics did not render it. Added a bounded, defensive, secret-masked provider-error summary to both interval diagnostics and a regression test.
+- The INDstocks docs state that instruments with no candles in the requested window, or unrecognized instruments, are omitted from `data`; the `errors` field is therefore the next evidence needed to distinguish those cases. Do not assume the index token is invalid before reading the returned provider error.
+- The private research repository 404 is a separate optional upload failure and does not explain the empty historical candle response.
+- Latest provider-error instrumentation commits must be compiled and tested locally before further runtime validation. PAPER-only and fail-closed regime controls remain unchanged; no trading state was changed.
+
 ## NIFTY historical feed request investigation — 2026-12-11
 - Latest implementation head after adding provider error-code and per-row rejection counters: `f2e8a6b639df3d467ca536af24179070b92eaf80`. The full suite and compile checks have not yet been rerun on this exact head; previous user-confirmed 309-test result predates these changes.
 
