@@ -40,3 +40,19 @@ def test_feed_diagnostics_counts_incomplete_and_completed_bars():
     assert result["raw_rows"] == 2
     assert result["parsed_completed_rows"] == 1
     assert result["incomplete_bars"] == 1
+
+
+
+def test_feed_diagnostics_exposes_bounded_provider_instrument_errors():
+    payload = {
+        "success": True,
+        "data": {},
+        "errors": [
+            {"scrip_code": "NSE_40000001", "error_type": "DataException",
+             "message": "Instrument token not supported for historical candles"}
+        ],
+    }
+    result = _candle_feed_diagnostics(payload, "40000001", "NSE", 300, NOW)
+    assert '"error_type": "DataException"' in result["provider_errors"]
+    assert "NSE_40000001" in result["provider_errors"]
+    assert "not supported" in result["provider_errors"]
