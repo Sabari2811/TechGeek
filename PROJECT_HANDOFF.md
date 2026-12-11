@@ -1,3 +1,13 @@
+## NIFTY historical candle feed diagnostics — validation update 2026-12-11
+
+- User checked out `fix/nifty-candle-feed-diagnostics` on Windows and confirmed `python -m compileall -q app backtest tests` completed cleanly.
+- User confirmed the full test suite: **309 passed in 11.51s**, zero failures.
+- This is local validation of the diagnostic branch. It does not establish that the provider returns valid NIFTY 5-minute and 15-minute candle payloads or that a PAPER market-session run is ready.
+- PR #52 remains draft and unmerged. Its base is PR #51's feature branch; the current GitHub Actions workflow only triggers pull requests targeting `main`, so CI has not automatically run for this stacked PR.
+- Next runtime validation should be a controlled PAPER-only market-session observation: verify 5m and 15m raw rows, expected NSE instrument key, sample field names, timestamp unit, completed-bar counts, and the resulting regime. Do not loosen the classifier or synthesize candles if the feed remains unavailable.
+- The optional private research upload 404 is separate from market-data and order evaluation. Correct `GH_RESEARCH_REPOSITORY` only if uploads are wanted; otherwise disable the optional sync variables.
+- PAPER-only invariant unchanged; real broker routing remains disabled. No orders, journals, positions, campaign files, or kill-switch state were modified during this validation.
+
 ## NIFTY historical candle feed diagnostics — 2026-12-10
 
 - Investigated the PAPER startup log: NIFTY spot LTP updates were arriving, but the independent historical 5-minute and 15-minute regime feeds parsed to zero completed candles. The classifier correctly failed closed and submitted no order.
