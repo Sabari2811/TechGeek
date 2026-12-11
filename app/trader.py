@@ -1,7 +1,7 @@
 import asyncio
 import json
 import math
-from datetime import datetime, time as datetime_time
+from datetime import datetime, time as datetime_time, timedelta
 import os
 import subprocess
 import time
@@ -38,6 +38,8 @@ def _candle_feed_diagnostics(
     payload = payload if isinstance(payload, dict) else {}
     data = payload.get("data")
     data = data if isinstance(data, dict) else {}
+    request = payload.get("_request_diagnostics")
+    request = request if isinstance(request, dict) else {}
     key = f"{segment.upper()}_{security_id}"
     instrument = data.get(key)
     rows = instrument.get("candles") if isinstance(instrument, dict) else None
@@ -107,8 +109,12 @@ def _candle_feed_diagnostics(
         timestamp_unit = "unexpected_magnitude"
     return {
         "success": payload.get("success"),
-        "top_level_keys": sorted(str(item) for item in payload.keys())[:8],
+        "top_level_keys": sorted(str(item) for item in payload.keys()
+                                 if item != "_request_diagnostics")[:8],
         "data_is_object": isinstance(payload.get("data"), dict),
+        "request": request,
+        "provider_message": str(payload.get("message") or "")[:160],
+        "provider_error_code": str(payload.get("error_code") or "")[:80],
         "expected_key": key,
         "key_present": isinstance(instrument, dict),
         "available_keys": sorted(str(item) for item in data.keys())[:8],
@@ -524,15 +530,20 @@ async def run():
             now_ist = datetime.now(IST)
             if (regime_result is None or
                     time.monotonic() - last_regime_fetch >= CONFIG.regime_refresh_seconds):
-                session_open = datetime.combine(today, datetime_time(9, 15), tzinfo=IST)
+                # INDstocks caps 5m/15m requests at seven days. Query the
+                # full permitted lookback, then parse only today's completed
+                # session bars. This distinguishes an unrecognized/unsupported
+                # instrument (no returned key at all) from an instrument whose
+                # historical data exists but has no current-session bars.
+                history_start = now_ist - timedelta(days=7)
                 try:
                     regime_payload = await client.historical_candles(
                         "5minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
-                        int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
+                        int(history_start.timestamp() * 1000), int(now_ist.timestamp() * 1000),
                     )
                     regime_payload_15m = await client.historical_candles(
                         "15minute", [f"NSE_{CONFIG.nifty_underlying_id}"],
-                        int(session_open.timestamp() * 1000), int(now_ist.timestamp() * 1000),
+                        int(history_start.timestamp() * 1000), int(now_ist.timestamp() * 1000),
                     )
                     nifty_bars = parse_candles(
                         regime_payload, CONFIG.nifty_underlying_id, now_ist,
@@ -580,12 +591,16 @@ async def run():
                             f"success={feed5['success']} key={feed5['key_present']} "
                             f"raw={feed5['raw_rows']} parsed={feed5['parsed_completed_rows']} "
                             f"ts={feed5['timestamp_unit']} ms_mismatch={feed5['timestamp_unit_mismatch']} "
-                            f"keys={feed5['available_keys']} fields={feed5['sample_fields']}; "
+                            f"keys={feed5['available_keys']} fields={feed5['sample_fields']} "
+                            f"request={feed5['request']} response_keys={feed5['top_level_keys']} "
+                            f"provider_message={feed5['provider_message']!r}; "
                             "15m feed: "
                             f"success={feed15['success']} key={feed15['key_present']} "
                             f"raw={feed15['raw_rows']} parsed={feed15['parsed_completed_rows']} "
                             f"ts={feed15['timestamp_unit']} ms_mismatch={feed15['timestamp_unit_mismatch']} "
-                            f"keys={feed15['available_keys']} fields={feed15['sample_fields']}"
+                            f"keys={feed15['available_keys']} fields={feed15['sample_fields']} "
+                            f"request={feed15['request']} response_keys={feed15['top_level_keys']} "
+                            f"provider_message={feed15['provider_message']!r}"
                         )
                 except Exception as regime_exc:
                     regime_result = {
