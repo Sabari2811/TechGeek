@@ -138,15 +138,18 @@ def _provider_error_summary(errors) -> str:
             str(key)[:48]: str(value)[:120]
             for key, value in items
         }
+        rendered = json.dumps(summary, ensure_ascii=True, default=str)
     elif isinstance(errors, list):
-        summary = [
-            json.dumps(item, ensure_ascii=True, default=str)[:120]
-            if isinstance(item, (dict, list)) else str(item)[:120]
+        # Keep provider dictionaries as JSON objects in the diagnostic text;
+        # avoid double-encoding them as quoted strings inside an outer array.
+        rendered_items = [
+            json.dumps(item, ensure_ascii=True, default=str)[:160]
+            if isinstance(item, (dict, list)) else json.dumps(str(item)[:120])
             for item in errors[:4]
         ]
+        rendered = "[" + ", ".join(rendered_items) + "]"
     else:
-        summary = str(errors)[:240]
-    rendered = json.dumps(summary, ensure_ascii=True, default=str)
+        rendered = json.dumps(str(errors)[:240], ensure_ascii=True)
     # Defensive masking in case a provider error unexpectedly echoes a token.
     for marker in ("access_token=", "token=", "Authorization:"):
         while marker.lower() in rendered.lower():
