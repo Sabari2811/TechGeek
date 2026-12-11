@@ -1,3 +1,13 @@
+## NIFTY historical feed request investigation — 2026-12-11
+
+- Checked the official INDstocks Historical Data and Instruments documentation. The documented live-instrument request is `GET /market/historical/{interval}` with `scrip-codes=NSE_40000001`, `start_time`/`end_time` in epoch milliseconds, and a response keyed by `NSE_40000001`; candle `ts` values are epoch seconds. The documented index master identifies NIFTY 50 as security ID `40000001`.
+- The existing application request already used the correct code prefix, interval labels, and timestamp units. Therefore no speculative ID or timestamp conversion was introduced.
+- Updated the PAPER diagnostic path to request the provider's full supported seven-day window for 5m and 15m, while the parser continues to admit only completed candles from the current IST session. This lets the next run distinguish an absent/unsupported instrument key from a valid instrument with no current-session bars.
+- Added safe request metadata (endpoint, interval, scrip code, request window, HTTP status) and provider response keys/message to feed diagnostics. No auth header, access token, or raw market payload is logged.
+- Added a regression test for the documented request contract and metadata.
+- This is diagnostic instrumentation, not confirmation that INDstocks is returning valid candles. The next PAPER session must show whether the response contains the expected key and historical rows. Do not weaken the six 5m / three 15m regime minimums, synthesize candles, or bypass the regime gate.
+- PAPER-only behavior unchanged; no order, journal, position, campaign, or kill-switch state was modified. Real-money routing remains disabled.
+
 ## NIFTY historical candle feed diagnostics — validation update 2026-12-11
 
 - User checked out `fix/nifty-candle-feed-diagnostics` on Windows and confirmed `python -m compileall -q app backtest tests` completed cleanly.
